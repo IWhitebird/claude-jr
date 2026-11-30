@@ -70,6 +70,9 @@ pub fn run(cfg: agent::Config, prompt: String, options: Options) -> Result<bool,
     let start = std::time::Instant::now();
     report.ok = sent && print_events(rx, &mut report, &options, &agent.cancel, &mut log);
     report.duration_ms = start.elapsed().as_millis() as u64;
+    if let Some((cpu, peak)) = crate::sys::os::own_usage() {
+        (report.cpu_ms, report.peak_memory_kb) = (cpu.as_secs_f64() * 1000.0, peak);
+    }
     // The commands it started are stopped before the worktree is wrapped up.
     if let Some(tools) = agent.tools.get() {
         tools.shutdown();
@@ -101,6 +104,10 @@ struct Report {
     cache_write_tokens: u64,
     cost_usd: f64,
     duration_ms: u64,
+    /// What claude-jr itself used for the run: CPU time, and the most memory
+    /// it held. The commands it ran are not counted.
+    cpu_ms: f64,
+    peak_memory_kb: u64,
     /// Why the run failed, if it did.
     error: Option<String>,
     /// The final answer: the text after the last tool call. Only in the

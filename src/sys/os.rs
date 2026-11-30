@@ -244,6 +244,58 @@ pub fn alive(pid: u64) -> bool {
     }
 }
 
+/// This process's own CPU time so far and the most memory it has held, in
+/// kB, as the system counts them. What the commands it started used is not in
+/// it. (Exact, where /proc's figures come in hundredths of a second.)
+#[cfg(unix)]
+pub fn own_usage() -> Option<(std::time::Duration, u64)> {
+    #[repr(C)]
+    struct Time {
+        seconds: i64,
+        #[cfg(target_os = "macos")]
+        micros: i32,
+        #[cfg(not(target_os = "macos"))]
+        micros: i64,
+    }
+    /// The system's `struct rusage`: two times, the peak, thirteen counts we don't read.
+    #[repr(C)]
+    struct Usage {
+        user: Time,
+        system: Time,
+        peak: i64,
+        rest: [i64; 13],
+    }
+    unsafe extern "C" {
+        fn getrusage(who: i32, usage: *mut Usage) -> i32;
+    }
+    let mut usage = std::mem::MaybeUninit::<Usage>::zeroed();
+    // SAFETY: the system fills a struct of the size it documents; 0 is "this process".
+    let usage = unsafe {
+        if getrusage(0, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        usage.assume_init()
+    };
+    let time = |t: &Time| std::time::Duration::new(t.seconds.max(0) as u64, (t.micros.max(0) as u32) * 1000);
+    // (macOS gives the peak in bytes, Linux in kB.)
+    let peak = if cfg!(target_os = "macos") { usage.peak / 1024 } else { usage.peak };
+    // On Linux that peak is no less than the size of whoever started us (it
+    // is carried across exec), so a small program started by a big one looks
+    // big. /proc's VmHWM is this program's own.
+    let own = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmHWM:"))
+            .and_then(|v| v.split_whitespace().next()?.parse::<i64>().ok())
+    });
+    Some((time(&usage.user) + time(&usage.system), own.unwrap_or(peak).max(0) as u64))
+}
+
+#[cfg(windows)]
+pub fn own_usage() -> Option<(std::time::Duration, u64)> {
+    usage(None).map(|(_, peak, cpu)| (cpu, peak))
+}
+
 /// What Windows knows about a process's use (None: this process): memory
 /// now and at its peak in kB, and CPU time. Linux and macOS are read where
 /// /stats is (ui/stats.rs), from /proc and ps.
@@ -400,6 +452,18 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&made.metadata().unwrap().permissions()) & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn its_own_cpu_and_peak_memory_are_read() {
+        let (before, peak) = own_usage().unwrap();
+        assert!(peak > 500, "{peak} kB");
+        // Work costs CPU, and holding memory raises the peak.
+        let held: Vec<u64> = (0..2_000_000).map(|n| n * n % 7).collect();
+        assert!(held.iter().sum::<u64>() > 0);
+        let (after, grown) = own_usage().unwrap();
+        assert!(after > before, "{before:?} then {after:?}");
+        assert!(grown >= peak && grown > 8_000, "{peak} kB then {grown} kB");
     }
 
     #[test]

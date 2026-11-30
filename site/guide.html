@@ -607,7 +607,9 @@ each tool call with its input, what allowed it to run (the mode, an allow
 rule, the reviewer, you) or that it was refused, how it went and how long it
 took. <code>--output-format stream-json</code> prints the same lines to stdout as they
 happen. Both end with the result, which <code>--output-format json</code> prints alone:
-the final answer, the files changed, the branch, cost and tokens.</p>
+the final answer, the files changed, the branch, cost and tokens, and what
+claude-jr itself used for the run (<code>cpu_ms</code>, <code>peak_memory_kb</code>; the commands
+it ran are not counted).</p>
 <p><strong>Tasks.</strong> A task is a run that carries on in the background:</p>
 <pre><code class="language-sh">id=$(claudejr task start -y &quot;add tests for the parser&quot;)   # returns at once
 claudejr task list                # what is running, what finished

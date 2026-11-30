@@ -372,7 +372,9 @@ each tool call with its input, what allowed it to run (the mode, an allow
 rule, the reviewer, you) or that it was refused, how it went and how long it
 took. `--output-format stream-json` prints the same lines to stdout as they
 happen. Both end with the result, which `--output-format json` prints alone:
-the final answer, the files changed, the branch, cost and tokens.
+the final answer, the files changed, the branch, cost and tokens, and what
+claude-jr itself used for the run (`cpu_ms`, `peak_memory_kb`; the commands
+it ran are not counted).
 
 **Tasks.** A task is a run that carries on in the background:
 

@@ -15,6 +15,10 @@ fn json_output_is_one_object_with_the_final_answer() {
     assert_eq!(r["requests"], 3);
     assert!(r["cost_usd"].as_f64().unwrap() > 0.0);
     assert!(r.get("duration_ms").is_some() && r.get("output_tokens").is_some());
+    // What the run itself used: some CPU, and a peak between half a megabyte and the 16 MB it is held to.
+    let (cpu, peak) = (r["cpu_ms"].as_f64().unwrap(), r["peak_memory_kb"].as_u64().unwrap());
+    assert!(cpu > 0.0 && cpu < 5000.0, "{cpu} ms of CPU");
+    assert!((500..16_384).contains(&peak), "{peak} kB at its peak");
     let result = r["result"].as_str().unwrap();
     assert!(result.starts_with("Done. Here's what happened:") && result.contains("| file | change"), "{result}");
     assert!(o.err.contains("● ") && o.err.contains("Done. Here's what happened:"), "{}", o.err);
