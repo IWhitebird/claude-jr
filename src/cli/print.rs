@@ -65,10 +65,20 @@ pub fn run(cfg: agent::Config, prompt: String, options: Options) -> Result<bool,
     } else {
         crate::sys::signals::watch(agent.tools.clone(), false);
     }
-    let sent = agent.commands.send(Command::Send(prompt.clone())).is_ok();
     let mut report = Report::default();
     let start = std::time::Instant::now();
-    report.ok = sent && print_events(rx, &mut report, &options, &agent.cancel, &mut log);
+    // A worker of a group that has nothing left to spend asks the model
+    // nothing: each one that started anyway would cost a request more.
+    let group = std::env::var_os(crate::work::budget::ENV);
+    let left = group.and_then(|file| crate::work::budget::spend(std::path::Path::new(&file), 0.0));
+    if let Some((spent, budget)) = left.filter(|(spent, budget)| spent >= budget) {
+        let msg = format!("stopped: the group's budget of ${budget:.2} is used up (${spent:.2} spent)");
+        note!("{msg}");
+        report.error = Some(msg);
+    } else {
+        let sent = agent.commands.send(Command::Send(prompt.clone())).is_ok();
+        report.ok = sent && print_events(rx, &mut report, &options, &agent.cancel, &mut log);
+    }
     report.duration_ms = start.elapsed().as_millis() as u64;
     if let Some((cpu, peak)) = crate::sys::os::own_usage() {
         (report.cpu_ms, report.peak_memory_kb) = (cpu.as_secs_f64() * 1000.0, peak);

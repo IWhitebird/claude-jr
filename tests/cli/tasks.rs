@@ -248,6 +248,14 @@ fn a_group_of_tasks_shares_one_budget() {
     // comes back), and nowhere near the forty rounds they'd have run.
     assert!((0.01..0.05).contains(&spent), "spent {spent}");
 
+    // One started when nothing is left asks the model nothing at all.
+    let asked = e.requests().len();
+    let late = task(&e, &["start", "-y", opus[0], opus[1], "--group", "night", "three"]).out.trim().to_string();
+    let state = &json_lines(&task(&e, &["wait", &late]).out)[0];
+    assert_eq!(state["status"], "failed", "{state:#}");
+    assert!(state["result"]["error"].as_str().unwrap().contains("the group's budget of $0.01 is used up"), "{state:#}");
+    assert_eq!((state["result"]["requests"].as_u64(), e.requests().len()), (Some(0), asked), "{state:#}");
+
     for (args, want) in [
         (&["start", "--budget", "1", "x"][..], "--budget needs --group"),
         (&["start", "--group", "fresh", "x"][..], "has no budget yet"),
