@@ -54,6 +54,7 @@ src/
     skill.rs  memory.rs  todo.rs  checkpoint.rs
   api/               talking to models
     mod.rs           the client: where a request goes, retries, cancelling
+    retry.rs         how long to wait before a request is sent again
     body.rs          the request body, streamed from memory, files and images
     stream.rs        reading an event stream line by line
     anthropic.rs     the Messages format

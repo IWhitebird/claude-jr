@@ -3,6 +3,7 @@
 // once when the user presses Esc.
 //
 //   mod.rs        the client: where a request goes, retries, cancelling
+//   retry.rs      how long to wait before a request is sent again
 //   body.rs       the request body, streamed from memory, files and images
 //   stream.rs     reading an event stream line by line
 //   anthropic.rs  the Messages format
@@ -22,6 +23,7 @@ mod cloud_tests;
 mod models;
 pub mod openai;
 pub mod provider;
+mod retry;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -38,11 +40,11 @@ use anyhow::{Result, bail};
 use cloud::Cloud;
 use models::BETA_MCP;
 use provider::{Provider, Providers, Shape};
+use retry::{BUSY_PATIENCE, Busy, backoff, wait};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::BufReader;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const MAX_ATTEMPTS: u32 = 5;
@@ -109,6 +111,9 @@ pub enum Chunk<'a> {
     /// and fetch, remote MCP): the call, then its result.
     ServerTool(&'a Value),
     BlockEnd,
+    /// The API turned the request away as busy (this status); it waits and
+    /// is sent again. Said once for a request, however long it waits.
+    Busy(u16),
 }
 
 /// The stream broke before any content arrived (an "overloaded" event, a
@@ -144,6 +149,8 @@ pub struct Client {
     key: std::sync::RwLock<String>,
     silence: Duration,
     offline: Duration,
+    /// How long a request the API is too busy for keeps being sent again.
+    busy: Duration,
     /// Providers added in the config file.
     providers: Providers,
     /// Saved messages already put into the Chat Completions format.
@@ -186,6 +193,11 @@ impl Client {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .map_or(OFFLINE_PATIENCE, Duration::from_secs),
+            // CLAUDE_JR_RATE_LIMIT_SECS: longer for many workers sharing one limit.
+            busy: std::env::var("CLAUDE_JR_RATE_LIMIT_SECS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .map_or(BUSY_PATIENCE, Duration::from_secs),
             providers: Providers::new(),
             chat: Default::default(),
             env: Box::new(cloud::environment),
@@ -354,6 +366,7 @@ impl Client {
         let vertex = target.cloud == Some(Cloud::Vertex);
         // Since when the API hasn't been reachable, and how often that was tried.
         let mut offline: Option<(Instant, u32)> = None;
+        let mut busy = Busy::default();
         loop {
             attempt += 1;
             let openai = target.provider.as_ref().is_some_and(|p| p.shape == Shape::OpenAi);
@@ -449,6 +462,22 @@ impl Client {
                 // The token ran out early: the next request asks gcloud for a new one.
                 *self.token.lock().unwrap() = None;
             }
+            // Turned away because the API is busy, with nothing done or billed:
+            // not a failed attempt. (A 429 that names no time to come back is
+            // something else, like a spending limit, and is not waited out.)
+            if (status == 429 && retry_after.is_some()) || status == 529 {
+                let Some(pause) = busy.pause(retry_after, self.busy) else {
+                    let waited = busy.secs();
+                    let how_long = if waited > 0 { format!(" (still refused after {waited}s)") } else { String::new() };
+                    bail!("API error {status}: {}{how_long}", error_message(&text));
+                };
+                if busy.first() {
+                    on(Chunk::Busy(status));
+                }
+                wait(pause, cancel)?;
+                attempt -= 1;
+                continue;
+            }
             let retryable = matches!(status, 408 | 409 | 429) || status >= 500;
             if retryable && attempt < MAX_ATTEMPTS {
                 wait(backoff(attempt, retry_after), cancel)?;
@@ -466,27 +495,6 @@ fn agent(read: Duration) -> ureq::Agent {
         .timeout_per_read(Some(read))
         .build()
         .into()
-}
-
-fn backoff(attempt: u32, retry_after: Option<u64>) -> Duration {
-    match retry_after {
-        Some(s) => Duration::from_secs(s.min(60)),
-        None => Duration::from_millis(500 << (attempt - 1)).min(Duration::from_secs(16)),
-    }
-}
-
-fn wait(d: Duration, cancel: &AtomicBool) -> Result<()> {
-    let step = Duration::from_millis(100);
-    let mut left = d;
-    while !left.is_zero() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Cancelled.into());
-        }
-        let s = left.min(step);
-        sleep(s);
-        left -= s;
-    }
-    Ok(())
 }
 
 /// What an API's error reply says, without the JSON around it. Each provider

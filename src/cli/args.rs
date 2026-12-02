@@ -38,7 +38,8 @@ Config: ~/.config/claude-jr/config.json and ./.claude-jr.json
 Project instructions: AGENTS.md or CLAUDE.md in this directory or its parents.
 API key: type /login inside claude-jr (saved to ~/.config/claude-jr/credentials),
 or set ANTHROPIC_API_KEY. Also read: ANTHROPIC_BASE_URL, CLAUDE_JR_MODEL,
-CLAUDE_JR_OFFLINE_SECS (how long to keep trying with no network; default 120).";
+CLAUDE_JR_OFFLINE_SECS (how long to keep trying with no network; default 120),
+CLAUDE_JR_RATE_LIMIT_SECS (how long to wait out a rate limit; default 300).";
 
 #[derive(Default)]
 pub struct Args {

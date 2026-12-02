@@ -254,6 +254,30 @@ fn a_failure_that_persists_is_reported_with_its_cause() {
     }
 }
 
+/// A rate limit is waited out, not counted as a failure: eight refusals in a
+/// row (three more than a failing request gets) and the run still succeeds,
+/// having said once that it is waiting. And it waits no longer than told to.
+#[test]
+fn a_rate_limited_run_waits_its_turn() {
+    let fail: Vec<String> = (1..=8).map(|n| format!("{n}:429")).collect();
+    let e = Env::with(&[("MOCK_FAIL", &fail.join(",")), ("MOCK_ROUNDS", "0")]);
+    let o = e.run(&["-y", "-p", "hi"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert!(o.out.contains("Done."), "{}", o.out);
+    assert_eq!(o.err.matches("Rate-limited: waiting").count(), 1, "{}", o.err);
+    assert_eq!(e.requests().len(), 9, "eight refused, then the one that was taken");
+
+    let fail: Vec<String> = (1..=80).map(|n| format!("{n}:429")).collect();
+    let e = Env::with(&[("MOCK_FAIL", &fail.join(","))]);
+    let mut cmd = e.command(&["-y", "-p", "hi"]);
+    cmd.env("CLAUDE_JR_RATE_LIMIT_SECS", "1");
+    let start = Instant::now();
+    let o = exec(cmd);
+    assert_eq!(o.code, 1, "{}", o.err);
+    assert!(o.err.contains("API error 429: the fake API was told to answer 429 (still refused after 1s)"), "{}", o.err);
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+}
+
 #[test]
 fn api_failure_is_an_error() {
     let e = Env::new();

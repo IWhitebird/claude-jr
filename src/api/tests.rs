@@ -7,6 +7,7 @@ use super::models::*;
 use super::*;
 use serde_json::value::RawValue;
 use std::io::BufRead;
+use std::thread::sleep;
 
 #[test]
 fn parses_text_thinking_and_tool_use() {
@@ -39,7 +40,7 @@ data: {"type":"message_stop"}
         Chunk::Text(t) => text.push_str(t),
         Chunk::Thinking(t) => thinking.push_str(t),
         Chunk::ToolStart(n) => tools.push(n.to_string()),
-        Chunk::ToolInput(_) | Chunk::ServerTool(_) => {}
+        Chunk::ToolInput(_) | Chunk::ServerTool(_) | Chunk::Busy(_) => {}
         Chunk::BlockEnd => ends += 1,
     })
     .unwrap();
@@ -535,8 +536,11 @@ fn rate_limits_are_retried_after_the_time_the_server_asks_for() {
     assert_eq!(heads.lock().unwrap().len(), 2);
 }
 
+/// A rate limit is not a failed attempt: nothing was worked on or billed. So
+/// it is waited out, past the five tries a failing request gets, and the
+/// user is told once that it is waiting.
 #[test]
-fn giving_up_after_five_attempts_shows_the_servers_message() {
+fn a_rate_limited_request_waits_its_turn_past_five_tries() {
     let limited = || {
         (
             429,
@@ -544,9 +548,73 @@ fn giving_up_after_five_attempts_shows_the_servers_message() {
             r#"{"error":{"message":"slow down"}}"#.to_string(),
         )
     };
-    let (base, heads) = scripted((0..5).map(|_| limited()).collect());
-    let err = ask(&Client::new("k".into(), Some(base)), "claude-opus-5-5").err().unwrap();
+    let mut script: Vec<_> = (0..8).map(|_| limited()).collect();
+    script.push((200, SSE, hello_sse()));
+    let (base, heads) = scripted(script);
+    let client = Client::new("k".into(), Some(base));
+    let tools = RawValue::from_string("[]".into()).unwrap();
+    let req = Request::new("claude-opus-5-5", None, "sys", &tools);
+    let mut told = Vec::new();
+    let reply = client
+        .stream(&req, &[r#"{"role":"user","content":"hi"}"#], &AtomicBool::new(false), |c| {
+            if let Chunk::Busy(status) = c {
+                told.push(status);
+            }
+        })
+        .unwrap();
+    assert_eq!(reply.content[0]["text"], "hi");
+    assert_eq!(heads.lock().unwrap().len(), 9);
+    assert_eq!(told, [429], "said once, not at every refusal");
+}
+
+#[test]
+fn a_rate_limit_that_outlasts_patience_is_reported_with_the_servers_message() {
+    let limited = || {
+        (
+            429,
+            "retry-after: 0\r\ncontent-type: application/json\r\n",
+            r#"{"error":{"message":"slow down"}}"#.to_string(),
+        )
+    };
+    let (base, heads) = scripted((0..3).map(|_| limited()).collect());
+    let mut client = Client::new("k".into(), Some(base));
+    client.busy = Duration::ZERO;
+    let err = ask(&client, "claude-opus-5-5").err().unwrap();
     assert_eq!(err.to_string(), "API error 429: slow down");
+    assert_eq!(heads.lock().unwrap().len(), 1);
+
+    let (base, heads) = scripted((0..40).map(|_| limited()).collect());
+    let mut client = Client::new("k".into(), Some(base));
+    client.busy = Duration::from_secs(1);
+    let start = Instant::now();
+    let err = ask(&client, "claude-opus-5-5").err().unwrap();
+    assert_eq!(err.to_string(), "API error 429: slow down (still refused after 1s)");
+    let asked = heads.lock().unwrap().len();
+    assert!((3..=11).contains(&asked), "asked {asked} times in a second: at least a tenth of a second apart");
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+/// An overloaded API is waited out the same way; it names no time, so the
+/// pauses grow by themselves.
+#[test]
+fn an_overloaded_api_is_asked_again_without_using_up_tries() {
+    let overloaded = || (529, JSON, r#"{"error":{"type":"overloaded_error","message":"Overloaded"}}"#.to_string());
+    let (base, heads) = scripted(vec![overloaded(), overloaded(), (200, SSE, hello_sse())]);
+    let start = Instant::now();
+    let reply = ask(&Client::new("k".into(), Some(base)), "claude-opus-5-5").unwrap();
+    assert_eq!(reply.content[0]["text"], "hi");
+    assert_eq!(heads.lock().unwrap().len(), 3);
+    assert!(start.elapsed() >= Duration::from_millis(1400), "half a second, then a second: {:?}", start.elapsed());
+}
+
+/// A 429 that names no time to come back is not a queue to wait in (a
+/// spending limit answers this way): five tries, like any failure.
+#[test]
+fn a_refusal_that_names_no_time_gets_five_tries_and_no_more() {
+    let refused = || (429, JSON, r#"{"error":{"message":"the spending limit is reached"}}"#.to_string());
+    let (base, heads) = scripted((0..8).map(|_| refused()).collect());
+    let err = ask(&Client::new("k".into(), Some(base)), "claude-opus-5-5").err().unwrap();
+    assert_eq!(err.to_string(), "API error 429: the spending limit is reached");
     assert_eq!(heads.lock().unwrap().len(), 5);
 }
 

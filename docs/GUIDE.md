@@ -400,7 +400,9 @@ claudejr task wait
 ```
 
 Each worker holds about half a megabyte, so the number you can run at once is
-set by your API rate limits, not by memory.
+set by your API rate limits, not by memory. A worker the API turns away as
+rate-limited waits and asks again, for up to five minutes
+(`CLAUDE_JR_RATE_LIMIT_SECS` changes how long).
 
 **A fleet.** The same in one command: a list of tasks, run a few at a time,
 with a table at the end of what each did and the branch it left.
