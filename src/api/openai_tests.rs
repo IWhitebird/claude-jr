@@ -382,7 +382,7 @@ fn parse(stream: &str) -> (Result<Reply>, Vec<String>) {
             Chunk::ToolInput(n) => format!("input:{n}"),
             Chunk::BlockEnd => "end".into(),
             Chunk::ServerTool(_) => "server".into(),
-            Chunk::Busy(_) => "busy".into(),
+            Chunk::Busy(..) => "busy".into(),
         })
     });
     (reply, seen)

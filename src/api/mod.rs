@@ -111,9 +111,10 @@ pub enum Chunk<'a> {
     /// and fetch, remote MCP): the call, then its result.
     ServerTool(&'a Value),
     BlockEnd,
-    /// The API turned the request away as busy (this status); it waits and
-    /// is sent again. Said once for a request, however long it waits.
-    Busy(u16),
+    /// The API turned the request away as busy (this status, in these
+    /// words); it waits and is sent again. Said once for a request, however
+    /// long it waits.
+    Busy(u16, &'a str),
 }
 
 /// The stream broke before any content arrived (an "overloaded" event, a
@@ -455,30 +456,35 @@ impl Client {
                 }
             }
 
-            let retry_after =
-                res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+            let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let retry_after = header("retry-after").and_then(|v| v.parse::<u64>().ok());
+            let told_not_to = header("x-should-retry").as_deref() == Some("false");
             let text = res.body_mut().read_to_string().unwrap_or_default();
             if vertex && status == 401 {
                 // The token ran out early: the next request asks gcloud for a new one.
                 *self.token.lock().unwrap() = None;
             }
-            // Turned away because the API is busy, with nothing done or billed:
-            // not a failed attempt. (A 429 that names no time to come back is
-            // something else, like a spending limit, and is not waited out.)
-            if (status == 429 && retry_after.is_some()) || status == 529 {
+            // Asking again can't help: the server says so, or the account's
+            // spending limit is reached (which waiting doesn't lift).
+            let hopeless = told_not_to || retry::spent_out(&text);
+            // Turned away because the API is busy (a rate limit, too many
+            // requests at once, overloaded), with nothing done or billed: not
+            // a failed attempt. Asked again for as long as patience allows.
+            if matches!(status, 429 | 529) && !hopeless {
+                let said = error_message(&text);
                 let Some(pause) = busy.pause(retry_after, self.busy) else {
                     let waited = busy.secs();
                     let how_long = if waited > 0 { format!(" (still refused after {waited}s)") } else { String::new() };
-                    bail!("API error {status}: {}{how_long}", error_message(&text));
+                    bail!("API error {status}: {said}{how_long}");
                 };
                 if busy.first() {
-                    on(Chunk::Busy(status));
+                    on(Chunk::Busy(status, &said));
                 }
                 wait(pause, cancel)?;
                 attempt -= 1;
                 continue;
             }
-            let retryable = matches!(status, 408 | 409 | 429) || status >= 500;
+            let retryable = (matches!(status, 408 | 409) || status >= 500) && !hopeless;
             if retryable && attempt < MAX_ATTEMPTS {
                 wait(backoff(attempt, retry_after), cancel)?;
                 continue;

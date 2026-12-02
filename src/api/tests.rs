@@ -40,7 +40,7 @@ data: {"type":"message_stop"}
         Chunk::Text(t) => text.push_str(t),
         Chunk::Thinking(t) => thinking.push_str(t),
         Chunk::ToolStart(n) => tools.push(n.to_string()),
-        Chunk::ToolInput(_) | Chunk::ServerTool(_) | Chunk::Busy(_) => {}
+        Chunk::ToolInput(_) | Chunk::ServerTool(_) | Chunk::Busy(..) => {}
         Chunk::BlockEnd => ends += 1,
     })
     .unwrap();
@@ -557,14 +557,14 @@ fn a_rate_limited_request_waits_its_turn_past_five_tries() {
     let mut told = Vec::new();
     let reply = client
         .stream(&req, &[r#"{"role":"user","content":"hi"}"#], &AtomicBool::new(false), |c| {
-            if let Chunk::Busy(status) = c {
-                told.push(status);
+            if let Chunk::Busy(status, said) = c {
+                told.push((status, said.to_string()));
             }
         })
         .unwrap();
     assert_eq!(reply.content[0]["text"], "hi");
     assert_eq!(heads.lock().unwrap().len(), 9);
-    assert_eq!(told, [429], "said once, not at every refusal");
+    assert_eq!(told, [(429, "slow down".to_string())], "said once, not at every refusal");
 }
 
 #[test]
@@ -607,15 +607,39 @@ fn an_overloaded_api_is_asked_again_without_using_up_tries() {
     assert!(start.elapsed() >= Duration::from_millis(1400), "half a second, then a second: {:?}", start.elapsed());
 }
 
-/// A 429 that names no time to come back is not a queue to wait in (a
-/// spending limit answers this way): five tries, like any failure.
+/// "Too many requests at once" comes as a 429 with no time to come back:
+/// it is waited out all the same, with pauses that grow by themselves.
 #[test]
-fn a_refusal_that_names_no_time_gets_five_tries_and_no_more() {
-    let refused = || (429, JSON, r#"{"error":{"message":"the spending limit is reached"}}"#.to_string());
-    let (base, heads) = scripted((0..8).map(|_| refused()).collect());
+fn a_refusal_that_names_no_time_is_waited_out_too() {
+    let refused = || (429, JSON, r#"{"error":{"type":"rate_limit_error","message":"too many at once"}}"#.to_string());
+    let (base, heads) = scripted(vec![refused(), refused(), (200, SSE, hello_sse())]);
+    let start = Instant::now();
+    let reply = ask(&Client::new("k".into(), Some(base)), "claude-opus-5-5").unwrap();
+    assert_eq!(reply.content[0]["text"], "hi");
+    assert_eq!(heads.lock().unwrap().len(), 3);
+    assert!(start.elapsed() >= Duration::from_millis(1400), "half a second, then a second: {:?}", start.elapsed());
+}
+
+/// A spending limit also comes as a 429, but waiting doesn't lift it: it is
+/// reported at once. So is anything the server says not to ask again.
+#[test]
+fn a_spending_limit_is_reported_at_once() {
+    let cap = r#"{"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits.","details":{"error_code":"enforced_spend_limit_reached"}}}"#;
+    let (base, heads) = scripted((0..3).map(|_| (429, JSON, cap.to_string())).collect());
+    let start = Instant::now();
     let err = ask(&Client::new("k".into(), Some(base)), "claude-opus-5-5").err().unwrap();
-    assert_eq!(err.to_string(), "API error 429: the spending limit is reached");
-    assert_eq!(heads.lock().unwrap().len(), 5);
+    assert_eq!(err.to_string(), "API error 429: You have reached your API usage limits.");
+    assert_eq!(heads.lock().unwrap().len(), 1);
+    assert!(start.elapsed() < Duration::from_millis(400), "{:?}", start.elapsed());
+
+    let no = "x-should-retry: false\r\nretry-after: 0\r\ncontent-type: application/json\r\n";
+    for status in [429, 529, 500] {
+        let (base, heads) =
+            scripted((0..3).map(|_| (status, no, r#"{"error":{"message":"no"}}"#.to_string())).collect());
+        let err = ask(&Client::new("k".into(), Some(base)), "claude-opus-5-5").err().unwrap();
+        assert_eq!(err.to_string(), format!("API error {status}: no"));
+        assert_eq!(heads.lock().unwrap().len(), 1, "{status}");
+    }
 }
 
 #[test]

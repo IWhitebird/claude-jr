@@ -88,8 +88,11 @@ impl Core {
                     Chunk::Thinking(t) => Event::Thinking(t.to_string()),
                     Chunk::ToolStart(n) => Event::ToolStart(n.to_string()),
                     Chunk::ToolInput(n) => Event::ToolInput(n),
-                    Chunk::Busy(529) => Event::Notice("The API is overloaded: waiting to try again.".into()),
-                    Chunk::Busy(_) => Event::Notice("Rate-limited: waiting for the API to take the request.".into()),
+                    Chunk::Busy(529, _) => Event::Notice("The API is overloaded: waiting to try again.".into()),
+                    Chunk::Busy(_, said) => {
+                        let said: String = said.chars().take(160).collect();
+                        Event::Notice(format!("Rate-limited: waiting for the API to take the request. It said: {said}"))
+                    }
                     _ => Event::BlockEnd,
                 }),
             });

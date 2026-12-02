@@ -1,7 +1,8 @@
 // Waiting before a request is sent again. A request that failed is tried
-// five times. One the API turned away only because it is busy (a rate limit
-// with a time to come back, or "overloaded") wasn't worked on or billed, so
-// it uses up no tries: it is sent again for as long as patience allows.
+// five times. One the API turned away only because it is busy (a rate limit,
+// too many requests at once, "overloaded") wasn't worked on or billed, so it
+// uses up no tries: it is sent again for as long as patience allows. A
+// spending limit is the exception: waiting doesn't lift it.
 
 use super::Cancelled;
 use anyhow::Result;
@@ -70,6 +71,18 @@ impl Busy {
     }
 }
 
+/// Whether a refusal says the account's spending limit is reached: it comes
+/// as a 429 like a rate limit, but goes on until the account is changed.
+/// (Anthropic marks it with a code in the error's details; OpenAI and those
+/// who copy it call it "insufficient_quota".)
+pub(super) fn spent_out(body: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return false };
+    let e = &v["error"];
+    e["details"]["error_code"] == "enforced_spend_limit_reached"
+        || e["code"] == "insufficient_quota"
+        || e["type"] == "insufficient_quota"
+}
+
 /// Up to half as long again, differently in every process and at every call:
 /// a thousand workers told "come back in five seconds" must not all come back
 /// in the same instant.
@@ -108,6 +121,16 @@ mod tests {
             let mut late = Busy { since: Some(long_ago), tries: 9 };
             assert!(late.pause(Some(1), patience).is_none() && late.secs() >= 301);
         }
+    }
+
+    #[test]
+    fn a_spending_limit_is_told_from_a_rate_limit() {
+        let limit = r#"{"type":"error","error":{"type":"rate_limit_error","message":"Number of concurrent requests has exceeded your limit."}}"#;
+        let cap = r#"{"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits.","details":{"error_code":"enforced_spend_limit_reached"}}}"#;
+        let ramp = r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down","details":{"error_code":"ramp_limit_exceeded"}}}"#;
+        let quota = r#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#;
+        assert!(spent_out(cap) && spent_out(quota));
+        assert!(!spent_out(limit) && !spent_out(ramp) && !spent_out("<html>busy</html>") && !spent_out(""));
     }
 
     #[test]
