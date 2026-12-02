@@ -458,9 +458,14 @@ mod tests {
     fn its_own_cpu_and_peak_memory_are_read() {
         let (before, peak) = own_usage().unwrap();
         assert!(peak > 500, "{peak} kB");
-        // Work costs CPU, and holding memory raises the peak.
+        // Work costs CPU, and holding memory raises the peak. (Windows counts
+        // CPU in steps of 1/64 s: work until the count has moved.)
         let held: Vec<u64> = (0..2_000_000).map(|n| n * n % 7).collect();
-        assert!(held.iter().sum::<u64>() > 0);
+        let (started, mut sum) = (std::time::Instant::now(), held.iter().sum::<u64>());
+        while own_usage().unwrap().0 <= before && started.elapsed() < std::time::Duration::from_secs(20) {
+            sum = sum.wrapping_add(held.iter().sum::<u64>());
+        }
+        assert!(sum > 0);
         let (after, grown) = own_usage().unwrap();
         assert!(after > before, "{before:?} then {after:?}");
         assert!(grown >= peak && grown > 8_000, "{peak} kB then {grown} kB");
