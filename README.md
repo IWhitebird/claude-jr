@@ -78,4 +78,6 @@ The comparison is with Claude Code 2.1.326 on the same laptop, 18 November
 difference costs. The benchmarks page has every number and how it was
 measured, including the ones that didn't go our way.
 
+If claude-jr is useful to you, you can [buy me a coffee](https://buymeacoffee.com/iwhitebird).
+
 MIT licence.
