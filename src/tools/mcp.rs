@@ -214,12 +214,12 @@ impl Local {
         // only the command interpreter knows how to find and run.
         let by_name =
             cfg!(windows) && !command.contains(['/', '\\']) && std::path::Path::new(&command).extension().is_none();
-        let mut cmd = if by_name { Command::new("cmd") } else { Command::new(&command) };
-        if by_name {
-            cmd.args(["/C", &command]);
+        let args: Vec<String> = cfg.args.iter().map(|a| expand(a)).collect();
+        let mut cmd = if by_name { crate::sys::shell::through_cmd(&command, &args) } else { Command::new(&command) };
+        if !by_name {
+            cmd.args(&args);
         }
-        cmd.args(cfg.args.iter().map(|a| expand(a)))
-            .envs(cfg.env.iter().map(|(k, v)| (k, expand(v))))
+        cmd.envs(cfg.env.iter().map(|(k, v)| (k, expand(v))))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

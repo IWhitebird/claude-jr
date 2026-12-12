@@ -32,6 +32,64 @@ pub fn on_path(name: &str) -> bool {
     })
 }
 
+/// `program` run by name through cmd, which finds scripts like npx.cmd. Each
+/// argument is quoted and cmd's special characters escaped, so cmd passes it
+/// on unchanged instead of splitting at & or expanding %VAR%.
+pub fn through_cmd(program: &str, args: &[String]) -> Command {
+    let mut cmd = Command::new("cmd");
+    #[cfg(windows)]
+    for part in cmd_line(program, args) {
+        std::os::windows::process::CommandExt::raw_arg(&mut cmd, part);
+    }
+    #[cfg(not(windows))]
+    cmd.arg("/C").arg(program).args(args);
+    cmd
+}
+
+/// The command line after `cmd`, as it is written verbatim.
+#[cfg(any(windows, test))]
+fn cmd_line(program: &str, args: &[String]) -> Vec<String> {
+    let mut line = vec!["/C".to_string(), escape_for_cmd(program)];
+    for arg in args {
+        // Quoted the way programs split their command line...
+        let mut quoted = String::from('"');
+        let mut slashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    quoted.extend(std::iter::repeat_n('\\', slashes * 2 + 1));
+                    slashes = 0;
+                }
+                _ => {
+                    quoted.extend(std::iter::repeat_n('\\', slashes));
+                    slashes = 0;
+                }
+            }
+            if c != '\\' {
+                quoted.push(c);
+            }
+        }
+        quoted.extend(std::iter::repeat_n('\\', slashes * 2));
+        quoted.push('"');
+        // ...and with even the quotes escaped, so cmd reads none of it.
+        line.push(escape_for_cmd(&quoted));
+    }
+    line
+}
+
+#[cfg(any(windows, test))]
+fn escape_for_cmd(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!' | '(' | ')' | '"') {
+            out.push('^');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn stem(program: &Path) -> String {
     program.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
@@ -168,6 +226,26 @@ mod tests {
         let args: Vec<_> = ps.command("dir").get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args.last().unwrap(), "dir");
         assert!(args.contains(&"-NoProfile".to_string()));
+    }
+
+    #[test]
+    fn cmd_gets_each_argument_quoted_with_its_specials_escaped() {
+        let args =
+            ["-y", "postgres://u:p@h/db?sslmode=require&app=x", "a b", "50%^x|y<z>(!)", "say \"hi\"", "C:\\dir\\"];
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        assert_eq!(
+            cmd_line("npx", &args),
+            [
+                "/C",
+                "npx",
+                "^\"-y^\"",
+                "^\"postgres://u:p@h/db?sslmode=require^&app=x^\"",
+                "^\"a b^\"",
+                "^\"50^%^^x^|y^<z^>^(^!^)^\"",
+                "^\"say \\^\"hi\\^\"^\"",
+                "^\"C:\\dir\\\\^\"",
+            ]
+        );
     }
 
     #[test]
