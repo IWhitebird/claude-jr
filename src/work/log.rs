@@ -142,16 +142,28 @@ fn brief(value: &Value) -> Value {
 /// the edit tools touched.
 fn changed_files(edited: &BTreeSet<String>) -> Vec<Value> {
     let git = std::process::Command::new("git")
-        .args(["status", "--porcelain", "--untracked-files=all"])
+        .args(["status", "--porcelain", "-z", "--untracked-files=all"])
         .stderr(std::process::Stdio::null())
         .output();
     match git {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| Some(json!({ "path": l.get(3..)?.trim_matches('"'), "status": status(l.get(..2)?) })))
-            .collect(),
+        Ok(out) if out.status.success() => porcelain(&String::from_utf8_lossy(&out.stdout)),
         _ => edited.iter().map(|path| json!({ "path": path, "status": "edited" })).collect(),
     }
+}
+
+/// The entries of `git status --porcelain -z` output: unquoted paths, each
+/// ended by a NUL; a rename or copy is followed by its old path, skipped.
+fn porcelain(out: &str) -> Vec<Value> {
+    let mut fields = out.split('\0');
+    let mut files = Vec::new();
+    while let Some(entry) = fields.next() {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        if code.contains(['R', 'C']) {
+            fields.next();
+        }
+        files.push(json!({ "path": path, "status": status(code) }));
+    }
+    files
 }
 
 /// git's two status letters as a word.
@@ -253,6 +265,21 @@ mod tests {
         assert_eq!(
             [status("??"), status(" M"), status("D "), status("R "), status("A ")],
             ["new", "changed", "deleted", "renamed", "new"]
+        );
+    }
+
+    #[test]
+    fn a_rename_is_reported_under_its_new_path() {
+        let out = "R  a.rs\0old name.rs\0 M b c.rs\0?? é.rs\0C  d.rs\0e.rs\0";
+        let files = porcelain(out);
+        assert_eq!(
+            files,
+            [
+                json!({ "path": "a.rs", "status": "renamed" }),
+                json!({ "path": "b c.rs", "status": "changed" }),
+                json!({ "path": "é.rs", "status": "new" }),
+                json!({ "path": "d.rs", "status": "changed" }),
+            ]
         );
     }
 }
