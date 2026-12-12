@@ -48,29 +48,37 @@ pub fn update(input: &Value) -> Output {
     }
     let file = path();
     let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let mut notes: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("- ")).map(String::from).collect();
+    let notes: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("- ")).collect();
 
-    match input["action"].as_str() {
+    // Change only the note's own line: anything else the user wrote stays.
+    let (out, count) = match input["action"].as_str() {
         Some("add") => {
-            if notes.contains(&note) {
+            if notes.contains(&note.as_str()) {
                 return Ok("Already noted.".into());
             }
-            notes.push(note);
+            let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+            (format!("{text}{sep}- {note}\n"), notes.len() + 1)
         }
         Some("remove") => {
-            let matching: Vec<usize> = (0..notes.len()).filter(|&i| notes[i].contains(&note)).collect();
+            let matching: Vec<usize> = text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| l.strip_prefix("- ").is_some_and(|n| n.contains(&note)))
+                .map(|(i, _)| i)
+                .collect();
             match matching[..] {
                 [i] => {
-                    notes.remove(i);
+                    let out: String =
+                        text.lines().enumerate().filter(|&(j, _)| j != i).map(|(_, l)| format!("{l}\n")).collect();
+                    (out, notes.len() - 1)
                 }
                 [] => return Err("no note matches that".into()),
                 _ => return Err(format!("{} notes match that; give more of the text", matching.len())),
             }
         }
         _ => return Err("action must be add or remove".into()),
-    }
+    };
 
-    let out: String = notes.iter().map(|n| format!("- {n}\n")).collect();
     if out.len() > MAX_BYTES {
         return Err("memory is full (8 KB). Remove outdated notes first.".into());
     }
@@ -78,7 +86,7 @@ pub fn update(input: &Value) -> Output {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     std::fs::write(&file, out).map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(format!("Saved. {} notes in memory.", notes.len()))
+    Ok(format!("Saved. {count} notes in memory."))
 }
 
 #[cfg(test)]
@@ -126,5 +134,13 @@ mod tests {
         assert!(update(&json!({"action": "remove", "note": "s"})).unwrap_err().contains("2 notes match"));
         update(&json!({"action": "remove", "note": "pnpm"})).unwrap();
         assert_eq!(load().unwrap(), "- tailwind for styles\n");
+
+        // Lines the user wrote by hand survive an add and a remove.
+        let hand = "# Notes\n* starred\n-tight\n- tailwind for styles\n  continued\n- old note";
+        std::fs::write(path(), hand).unwrap();
+        assert_eq!(add("runs on musl").unwrap(), "Saved. 3 notes in memory.");
+        update(&json!({"action": "remove", "note": "old note"})).unwrap();
+        let want = "# Notes\n* starred\n-tight\n- tailwind for styles\n  continued\n- runs on musl\n";
+        assert_eq!(load().unwrap(), want);
     }
 }
