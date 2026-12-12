@@ -65,7 +65,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")] // the file size limit behaves this way there
     #[test]
     fn a_failed_write_leaves_the_budget_whole() {
         let dir = std::env::temp_dir().join(format!("claude-jr-budget-{}", std::process::id()));

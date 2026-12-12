@@ -242,6 +242,7 @@ pub fn new_id() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)] // a quote can't be in a file name on Windows
     #[test]
     fn committed_names_with_accents_or_quotes_come_back_as_they_are() {
         let dir = std::env::temp_dir().join(format!("cjr-test-quoted-{}", std::process::id()));
