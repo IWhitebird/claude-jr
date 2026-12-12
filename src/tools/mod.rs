@@ -325,8 +325,24 @@ impl Tools {
             // through it may create its target, so it is inside only if that
             // target is (an unreadable link or a loop never is).
             if existing.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-                let Ok(target) = existing.read_link() else { return Some(full.to_path_buf()) };
-                let target = normalize(&existing.parent()?.join(target));
+                let Ok(link) = existing.read_link() else { return Some(full.to_path_buf()) };
+                // The OS resolves the target from the link's real folder. A `..`
+                // after a name in the target may climb out of a symlinked
+                // folder, so it can't be flattened by text: count it as outside.
+                let Ok(mut target) = existing.parent()?.canonicalize() else { return Some(full.to_path_buf()) };
+                let mut leading = true;
+                for c in link.components() {
+                    match c {
+                        std::path::Component::ParentDir if leading => _ = target.pop(),
+                        std::path::Component::ParentDir => return Some(target.join(&link)),
+                        std::path::Component::CurDir => {}
+                        std::path::Component::Normal(n) => {
+                            leading = false;
+                            target.push(n);
+                        }
+                        c => target.push(c),
+                    }
+                }
                 let target = rest.iter().rev().fold(target, |p, c| p.join(c));
                 let inside = target.strip_prefix(&self.root).or_else(|_| target.strip_prefix(&root));
                 return match inside {
@@ -559,6 +575,24 @@ mod tests {
         // ...and one chained through another dangling link to outside does not.
         std::os::unix::fs::symlink("evil", dir.join("via")).unwrap();
         assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "via" }))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_climbing_through_a_symlinked_folder_is_outside() {
+        let (t, dir) = test_tools("symlink-climb");
+        let out = test_dir("symlink-climb-target");
+        std::os::unix::fs::symlink(&out, dir.join("out")).unwrap();
+        // out/w -> ../pwned resolves from the real folder, outside the project.
+        std::os::unix::fs::symlink("../pwned", out.join("w")).unwrap();
+        assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "out/w" }))));
+        // w -> out/../x goes through the symlinked folder too.
+        std::os::unix::fs::symlink("out/../x", dir.join("w")).unwrap();
+        assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "w" }))));
+        // A link in a real subfolder climbing back into the project stays inside.
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::os::unix::fs::symlink("../y", dir.join("sub/l")).unwrap();
+        assert_eq!(t.subject("write", &json!({ "path": "sub/l" })), "sub/l");
     }
 
     #[test]
