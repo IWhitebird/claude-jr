@@ -42,14 +42,27 @@ impl Pastes {
         label
     }
 
-    /// `text` with every label replaced by what was pasted.
+    /// `text` with every label replaced by what was pasted. One pass over
+    /// `text`: pasted text that holds a label is not looked into again.
     pub fn expand(&self, text: &str) -> String {
-        let mut out = text.to_string();
-        for (label, pasted) in &self.kept {
-            if out.contains(label.as_str()) {
-                out = out.replace(label.as_str(), pasted);
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find("[Pasted #") {
+            let found = self.kept.iter().filter(|(label, _)| rest[at..].starts_with(label.as_str()));
+            match found.max_by_key(|(label, _)| label.len()) {
+                Some((label, pasted)) => {
+                    out.push_str(&rest[..at]);
+                    out.push_str(pasted);
+                    rest = &rest[at + label.len()..];
+                }
+                None => {
+                    let next = at + "[Pasted #".len();
+                    out.push_str(&rest[..next]);
+                    rest = &rest[next..];
+                }
             }
         }
+        out.push_str(rest);
         out
     }
 }
@@ -93,6 +106,18 @@ mod tests {
         // A label that was edited no longer stands for anything.
         assert_eq!(p.expand("[Pasted #1: 5 lines]"), "[Pasted #1: 5 lines]");
         assert_eq!(p.expand("no labels"), "no labels");
+    }
+
+    #[test]
+    fn pasted_text_is_sent_as_it_was_even_if_it_holds_a_label() {
+        let mut p = Pastes::default();
+        // Copied from an older run's transcript, so it quotes a label that
+        // the next paste happens to get as well.
+        let old = "see [Pasted #2: 500 chars] above";
+        let a = p.add(old.to_string());
+        let b = p.add("y".repeat(500));
+        assert_eq!(b, "[Pasted #2: 500 chars]");
+        assert_eq!(p.expand(&format!("{a} {b}")), format!("{old} {}", "y".repeat(500)));
     }
 
     #[test]
