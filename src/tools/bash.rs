@@ -411,11 +411,13 @@ impl Job {
         let mut shown = self.shown.lock().unwrap();
         let (text, skipped, end) = self.out.lock().unwrap().since(*shown);
         *shown = end;
+        let kept = tail_str(&text, MAX_BYTES);
+        let skipped = skipped + (text.len() - kept.len());
         let mut s = format!("job {} ({}): {}\n", self.id, self.command, self.state());
         if skipped > 0 {
             let _ = writeln!(s, "... [{skipped} earlier bytes not kept] ...");
         }
-        let text = super::plain::plain(tail_str(&text, MAX_BYTES));
+        let text = super::plain::plain(kept);
         s.push_str(if text.is_empty() { "(no new output)" } else { &text });
         s
     }
@@ -722,6 +724,19 @@ mod tests {
         // END is the last thing printed, so once it shows, all 70 KB have arrived.
         let out = tool(&t, "jobs", json!({"action": "wait", "id": 1, "until": "END", "timeout": 20})).unwrap();
         assert!(out.contains("\n... [") && out.contains(" earlier bytes not kept] ...\n"), "{}", &out[..200]);
+        assert!(out.ends_with("zzzEND\n"));
+        t.shutdown();
+    }
+
+    #[test]
+    fn a_report_cut_to_fit_says_how_much_was_left_out() {
+        let (t, _dir) = test_tools("bash-jobs-cut");
+        // 55 KB fits the job's buffer but not one report.
+        let cmd = "head -c 55000 /dev/zero | tr '\\0' z; echo END; sleep 30";
+        tool(&t, "bash", json!({"command": cmd, "background": true})).unwrap();
+        let out = tool(&t, "jobs", json!({"action": "wait", "id": 1, "until": "END", "timeout": 20})).unwrap();
+        let lost = 55004 - MAX_BYTES;
+        assert!(out.contains(&format!("\n... [{lost} earlier bytes not kept] ...\n")), "{}", &out[..200]);
         assert!(out.ends_with("zzzEND\n"));
         t.shutdown();
     }
