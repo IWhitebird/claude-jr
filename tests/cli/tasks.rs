@@ -406,3 +406,19 @@ fn a_wait_timeout_too_big_for_a_duration_means_no_limit() {
         assert!(o.out.contains("\"status\":\"done\""), "{}", o.out);
     }
 }
+
+#[test]
+fn a_task_is_refused_in_a_directory_whose_name_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let e = Env::new();
+    let odd = e.proj.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&odd).unwrap();
+    let mut cmd = e.command(&["task", "start", "-y", "add the demo file"]);
+    cmd.current_dir(&odd);
+    let o = exec(cmd);
+    assert_eq!(o.code, 2, "{}{}", o.out, o.err);
+    assert!(o.err.contains("isn't valid UTF-8"), "{}", o.err);
+    // No worker was left running without a task.json to find it by.
+    let tasks = e.data.join("claude-jr/tasks");
+    assert_eq!(std::fs::read_dir(&tasks).map_or(0, |d| d.count()), 0);
+}

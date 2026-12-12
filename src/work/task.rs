@@ -78,6 +78,7 @@ pub fn start(start: &Start) -> Result<String, String> {
         return Err("no API key: run claudejr and type /login, or set ANTHROPIC_API_KEY".into());
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let cwd = cwd.to_str().ok_or("the working directory's name isn't valid UTF-8")?.to_string();
     let in_git = Command::new("git")
         .args(["rev-parse", "--verify", "-q", "HEAD"])
         .stdout(Stdio::null())
