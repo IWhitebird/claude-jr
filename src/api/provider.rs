@@ -109,11 +109,7 @@ pub fn resolve<'a>(model: &'a str, custom: &Providers) -> Option<(Provider, &'a 
     let &(_, shape, base, key_env) = BUILT_IN.iter().find(|p| p.0 == name)?;
     // A local server that is somewhere else: OLLAMA_HOST=host:port, as ollama's own tools read it.
     let base_url = match (name, std::env::var("OLLAMA_HOST")) {
-        ("ollama", Ok(host)) if !host.trim().is_empty() => {
-            let host = host.trim().trim_end_matches('/');
-            let host = if host.contains("://") { host.to_string() } else { format!("http://{host}") };
-            format!("{host}/v1")
-        }
+        ("ollama", Ok(host)) if !host.trim().is_empty() => ollama_url(&host),
         _ => base.to_string(),
     };
     let provider = Provider {
@@ -125,6 +121,21 @@ pub fn resolve<'a>(model: &'a str, custom: &Providers) -> Option<(Provider, &'a 
         max_tokens: None,
     };
     Some((provider, id))
+}
+
+/// The base URL for an OLLAMA_HOST value. Without a scheme ollama uses http and
+/// port 11434, and 127.0.0.1 for an empty host; with one, the scheme's own port.
+fn ollama_url(host: &str) -> String {
+    let host = host.trim().trim_end_matches('/');
+    if host.contains("://") {
+        return format!("{host}/v1");
+    }
+    let (addr, path) = host.split_at(host.find('/').unwrap_or(host.len()));
+    let addr = if addr.starts_with(':') || addr.is_empty() { format!("127.0.0.1{addr}") } else { addr.to_string() };
+    // A port is a colon after the host (after the brackets of an IPv6 address).
+    let has_port = addr.rsplit(']').next().is_some_and(|tail| tail.contains(':'));
+    let port = if has_port { "" } else { ":11434" };
+    format!("http://{addr}{port}{path}/v1")
 }
 
 /// The names that can go in front of a model id, for help and error messages.
@@ -182,5 +193,18 @@ mod tests {
         assert_eq!(names.iter().filter(|n| *n == "ollama").count(), 1);
         assert!(serde_json::from_str::<Providers>(r#"{"x": {"base_url": "u", "api": "soap"}}"#).is_err());
         assert!(serde_json::from_str::<Providers>(r#"{"x": {"base_url": "u", "typo": 1}}"#).is_err());
+    }
+
+    #[test]
+    fn ollama_host_is_read_as_ollama_reads_it() {
+        assert_eq!(ollama_url("gpu-box"), "http://gpu-box:11434/v1");
+        assert_eq!(ollama_url("0.0.0.0"), "http://0.0.0.0:11434/v1");
+        assert_eq!(ollama_url(":11434"), "http://127.0.0.1:11434/v1");
+        assert_eq!(ollama_url("[::1]"), "http://[::1]:11434/v1");
+        assert_eq!(ollama_url("gpu-box:1234"), "http://gpu-box:1234/v1");
+        assert_eq!(ollama_url(" gpu-box:1234/ "), "http://gpu-box:1234/v1");
+        assert_eq!(ollama_url("gpu-box/ollama"), "http://gpu-box:11434/ollama/v1");
+        assert_eq!(ollama_url("https://x"), "https://x/v1");
+        assert_eq!(ollama_url("http://x:9/"), "http://x:9/v1");
     }
 }
