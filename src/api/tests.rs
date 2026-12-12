@@ -56,6 +56,23 @@ data: {"type":"message_stop"}
 }
 
 #[test]
+fn citations_are_collected_into_the_blocks_list() {
+    let sse = r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://a","cited_text":"A"}}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Sky is blue"}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://b","cited_text":"B"}}}
+data: {"type":"content_block_stop","index":0}
+data: {"type":"message_stop"}
+"#;
+    let reply = read_sse(sse.as_bytes(), &AtomicBool::new(false), SILENCE_LIMIT, &mut |_| {}).unwrap();
+    let block = &reply.content[0];
+    assert_eq!(block["text"], "Sky is blue");
+    assert!(block.get("citation").is_none(), "stray field: {block}");
+    let urls: Vec<_> = block["citations"].as_array().expect("a citations list").iter().map(|c| &c["url"]).collect();
+    assert_eq!(urls, ["https://a", "https://b"]);
+}
+
+#[test]
 fn body_reads_saved_messages_from_their_file() {
     let dir = crate::tools::test_dir("body-file");
     let path = dir.join("session.jsonl");

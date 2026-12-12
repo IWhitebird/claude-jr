@@ -121,6 +121,17 @@ pub(super) fn read_sse(
                     }
                     "text_delta" => on(Chunk::Text(text("text"))),
                     "thinking_delta" => on(Chunk::Thinking(text("thinking"))),
+                    // Each citation joins the block's list; merged, it would
+                    // replace the one before under a field the API refuses.
+                    "citations_delta" => {
+                        if let Some(c) = delta.get("citation") {
+                            match block["citations"].as_array_mut() {
+                                Some(list) => list.push(c.clone()),
+                                None => block["citations"] = json!([c]),
+                            }
+                        }
+                        continue;
+                    }
                     _ => {}
                 }
                 merge(block, delta);
