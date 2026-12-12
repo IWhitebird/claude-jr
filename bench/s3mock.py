@@ -4,7 +4,9 @@
 # (prefix, max-keys, continuation tokens, LastModified, a Date header).
 # Signatures are not checked, only that the request is signed.
 #
-#   python3 bench/s3mock.py PORT      (0: any free port; the port is printed)
+#   python3 bench/s3mock.py PORT [REFUSE]   (0: any free port; the port is printed)
+#
+# With REFUSE, a PUT of any key containing it is answered 503 (a store failing).
 
 import sys, threading, time, urllib.parse
 from email.utils import formatdate
@@ -14,6 +16,7 @@ from xml.sax.saxutils import escape
 objects = {}           # (bucket, key) -> (body, etag, written at)
 lock = threading.Lock()
 writes = [0]
+refuse = sys.argv[2] if len(sys.argv) > 2 else None
 
 
 def iso(t):
@@ -51,6 +54,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.signed():
             return
         bucket, key, _ = self.target()
+        if refuse and refuse in key:
+            return self.reply(503, b"<Error><Code>SlowDown</Code></Error>")
         with lock:
             there = objects.get((bucket, key))
             if self.headers.get("If-None-Match") == "*" and there is not None:

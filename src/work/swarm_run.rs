@@ -173,8 +173,8 @@ fn run_in(
         }
     };
 
-    let files = match upload(swarm, hold, id, &work, &supplied, stop)? {
-        Ok(files) => files,
+    let (files, upload_failed) = match upload(swarm, hold, id, &work, &supplied, stop)? {
+        Ok(done) => done,
         Err(outcome) => return Ok(outcome),
     };
 
@@ -196,15 +196,23 @@ fn run_in(
         result["output"] = json!(tail(&printed, 20_000));
         result["stderr"] = json!(tail(&fs::read_to_string(&errors_path).unwrap_or_default(), 4_000));
     }
+    if !upload_failed.is_empty() {
+        result["upload_failed"] = json!(upload_failed);
+    }
     if timed_out {
         result["error"] = json!(format!("stopped after {} s", limit.as_secs()));
     }
     finish(swarm, hold, id, result, cost)
 }
 
+/// The files uploaded, and those the bucket refused.
+pub(super) type Uploaded = (Vec<String>, Vec<String>);
+
 /// Uploads what the run made: every file the task did not supply, or that
 /// changed. The hold is renewed as it goes and once more at the end, so a long
 /// upload keeps the task; Err(outcome) if it was lost or this worker is leaving.
+/// A file the bucket refuses is named in the second list, and the run still
+/// gets its result and its bill.
 pub(super) fn upload(
     swarm: &Swarm,
     hold: &mut Hold,
@@ -212,13 +220,13 @@ pub(super) fn upload(
     work: &Path,
     supplied: &[(String, String)],
     stop: &AtomicBool,
-) -> Result<Result<Vec<String>, Outcome>, String> {
+) -> Result<Result<Uploaded, Outcome>, String> {
     let renew_every = Duration::from_secs_f64(swarm.lease / 3.0);
     let mut next_renewal = Instant::now();
     let mut found = Vec::new();
     files_under(work, "", &mut found);
     found.sort();
-    let mut files = Vec::new();
+    let (mut files, mut failed) = (Vec::new(), Vec::new());
     let mut found = found.into_iter();
     loop {
         let next = found.next();
@@ -236,7 +244,7 @@ pub(super) fn upload(
                 }
             }
         }
-        let Some((rel, path)) = next else { return Ok(Ok(files)) };
+        let Some((rel, path)) = next else { return Ok(Ok((files, failed))) };
         let Ok(meta) = fs::metadata(&path) else { continue };
         if meta.len() > MAX_UPLOAD {
             continue;
@@ -245,8 +253,13 @@ pub(super) fn upload(
         if supplied.iter().any(|(name, text)| *name == rel && text.as_bytes() == bytes) {
             continue;
         }
-        swarm.bucket.put(&swarm.key(&format!("files/{id}/{rel}")), &bytes, Cond::Any)?;
-        files.push(rel);
+        match swarm.bucket.put(&swarm.key(&format!("files/{id}/{rel}")), &bytes, Cond::Any) {
+            Ok(_) => files.push(rel),
+            Err(e) => {
+                note!("swarm: uploading {id}/{rel}: {e}");
+                failed.push(rel);
+            }
+        }
     }
 }
 

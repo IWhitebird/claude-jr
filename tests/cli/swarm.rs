@@ -10,8 +10,13 @@ struct S3 {
 }
 
 fn s3() -> S3 {
+    s3_refusing("")
+}
+
+/// The fake S3, answering 503 to a PUT of any key containing `refuse` (if not empty).
+fn s3_refusing(refuse: &str) -> S3 {
     let mut child = Command::new("python3")
-        .args(["-I", &format!("{}/bench/s3mock.py", env!("CARGO_MANIFEST_DIR")), "0"])
+        .args(["-I", &format!("{}/bench/s3mock.py", env!("CARGO_MANIFEST_DIR")), "0", refuse])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -132,4 +137,31 @@ fn two_workers_share_a_job_and_each_task_has_one_result() {
     assert!(o.code == 2 && o.err.contains("without slashes"), "{}", o.err);
     let o = e.run(&["swarm", "--help"]);
     assert!(o.code == 0 && o.out.contains("claudejr swarm work JOB"), "{}", o.out);
+}
+
+#[test]
+fn a_run_whose_upload_fails_is_still_billed_and_its_result_written() {
+    let e = Env::new();
+    let s3 = s3_refusing("/files/");
+    let tasks = e.root.join("tasks.jsonl");
+    std::fs::write(&tasks, "{\"id\": \"only\", \"prompt\": \"swarm task one\"}\n").unwrap();
+    let o = exec(s3.command(&e, &["swarm", "seed", "up", tasks.to_str().unwrap(), "--budget", "5"]));
+    ok(&o);
+    let mut cmd = s3.command(&e, &["swarm", "work", "up", "--slots", "1", "--name", "one", "-y"]);
+    cmd.env("CLAUDE_JR_SWARM_LEASE", "3");
+    let o = exec(cmd);
+    ok(&o);
+    let figures: serde_json::Value =
+        serde_json::from_str(o.out.trim()).unwrap_or_else(|err| panic!("{err}: {} {}", o.out, o.err));
+    assert_eq!((figures["done"].as_u64(), figures["gave_up"].as_bool()), (Some(1), Some(false)), "{figures} {}", o.err);
+
+    // The run's cost is on the bill, and its result says what wasn't uploaded.
+    let result: serde_json::Value = serde_json::from_str(&s3.get("jobs/up/results/only.json")).unwrap();
+    let cost = result["cost_usd"].as_f64().unwrap();
+    assert!(cost > 0.0, "{result:#}");
+    assert_eq!(result["files"], serde_json::json!([]), "{result:#}");
+    assert!(result["upload_failed"].to_string().contains("demo.txt"), "{result:#}");
+    let o = exec(s3.command(&e, &["swarm", "status", "up"]));
+    let status: serde_json::Value = serde_json::from_str(&o.out).unwrap_or_else(|err| panic!("{err}: {}", o.out));
+    assert!((status["spent_usd"].as_f64().unwrap() - cost).abs() < 1e-5, "{status:#}");
 }

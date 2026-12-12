@@ -337,7 +337,7 @@ fn uploading_keeps_the_hold_and_stops_once_it_is_lost() {
     // The run ended late in the lease: uploading renews it, so nobody takes it over.
     fake.later(50.0);
     let files = upload(&swarm, &mut mine, "t", &work, &supplied, &go).unwrap();
-    assert_eq!(files.ok(), Some(vec!["out/b.txt".to_string()]));
+    assert_eq!(files.ok(), Some((vec!["out/b.txt".to_string()], Vec::new())));
     fake.later(50.0);
     assert!(!Hold::new(&swarm, "t", "other").take(true).unwrap(), "renewed while uploading");
     // Told to stop: nothing more is uploaded.

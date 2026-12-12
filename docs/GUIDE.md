@@ -434,7 +434,8 @@ claudejr swarm status night                          # counts, the bill, each wo
 A task is `{"id": "...", "prompt": "...", "files": {"path": "text"}, "model":
 "...", "max_cost": 0.25}`; only `id` and `prompt` are needed. Results are
 under `jobs/<job>/results/` in the bucket, what each run made under
-`jobs/<job>/files/<id>/`. Once the budget is spent no worker takes a new task.
+`jobs/<job>/files/<id>/` (a file the bucket refused is named in the result's
+`upload_failed`). Once the budget is spent no worker takes a new task.
 `CLAUDE_JR_SWARM_LEASE` changes how long a hold lasts unrenewed (60 seconds).
 
 **Subagents in worktrees.** Inside a session the agent can do the same with
