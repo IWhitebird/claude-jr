@@ -48,6 +48,8 @@ impl Term {
     /// cursor's position, so it falls back to inline if the terminal doesn't
     /// answer.
     pub fn new(bottom: bool) -> io::Result<Term> {
+        // Everything below is drawn with escape codes.
+        crate::sys::escape_codes();
         terminal::enable_raw_mode()?;
         let mut out = io::stdout();
         let anchor = if bottom {
