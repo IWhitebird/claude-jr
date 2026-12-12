@@ -411,6 +411,33 @@ fn compact_joins_a_waiting_user_message_and_survives_bad_summaries() {
 }
 
 #[test]
+fn compact_keeps_the_conversation_when_the_summary_is_cut_short_or_calls_a_tool() {
+    let preamble = json!({"type": "text", "text": "Let me check src/foo.rs first."});
+    let mut rig = Rig::new(
+        "agent-compact-stop",
+        Mode::Default,
+        vec![
+            ok(text_reply("hello")),
+            ok(blocks_reply(&[json!({"type": "text", "text": "They fixed bugs in"})], "max_tokens")),
+            ok(blocks_reply(&[preamble, tool_use("t1", "read", json!({"path": "src/foo.rs"}))], "tool_use")),
+            ok(blocks_reply(&[json!({"type": "text", "text": "No."})], "refusal")),
+        ],
+    );
+    rig.run(vec![Command::Send("hi".into())]);
+    let before = rig.agent.messages.iter().map(|m| m.json().to_string()).collect::<Vec<_>>();
+    for want in [
+        "couldn't compact: the summary hit the max_tokens limit; nothing was changed",
+        "couldn't compact: the model called a tool instead; nothing was changed",
+        "couldn't compact: the summary didn't finish (stop reason: refusal); nothing was changed",
+    ] {
+        let events = rig.run(vec![Command::Compact(String::new())]);
+        assert_eq!(errors_of(&events), [want]);
+        assert!(notices_of(&events).is_empty());
+        assert_eq!(rig.agent.messages.iter().map(|m| m.json().to_string()).collect::<Vec<_>>(), before);
+    }
+}
+
+#[test]
 fn switching_model_rebuilds_tools_only_when_web_support_changes() {
     let mut cfg = config(None, Mode::Default);
     cfg.web = true;

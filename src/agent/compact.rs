@@ -51,6 +51,17 @@ impl Agent {
         };
         let cost = crate::api::cost(&model, &reply.usage);
         (self.core.emit)(Event::Usage { usage: reply.usage, cost, main: false });
+        // Only a finished, tool-free reply is a whole summary; anything else
+        // would replace the conversation with a fragment.
+        let cut = match reply.stop_reason.as_str() {
+            _ if reply.content.iter().any(|b| b["type"] == "tool_use") => "the model called a tool instead".into(),
+            "end_turn" | "stop_sequence" | "" => String::new(),
+            "max_tokens" => "the summary hit the max_tokens limit".into(),
+            stop => format!("the summary didn't finish (stop reason: {stop})"),
+        };
+        if !cut.is_empty() {
+            return Event::Error(format!("couldn't compact: {cut}; nothing was changed"));
+        }
         let summary: String = reply.content.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
         if summary.trim().is_empty() {
             return Event::Error("the summary came back empty; nothing was changed".into());
