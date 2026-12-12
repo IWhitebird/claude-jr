@@ -130,7 +130,8 @@ impl Checkpoints {
         let (undo, mut keep): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| e.turn >= turn);
         let mut restored: Vec<PathBuf> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
-        let mut failed: Vec<Entry> = Vec::new();
+        // Each with its error; an older entry restored for the path supersedes it.
+        let mut failed: Vec<(Entry, String)> = Vec::new();
         for e in undo.into_iter().rev() {
             if let Err(msg) = check(&e, &dir) {
                 errors.push(msg);
@@ -145,19 +146,23 @@ impl Checkpoints {
             };
             match done {
                 Ok(()) => {
+                    failed.retain(|(f, _)| f.path != e.path);
                     if !restored.contains(&e.path) {
                         restored.push(e.path);
                     }
                 }
                 Err(err) => {
-                    errors.push(format!("couldn't restore {}: {err}", e.path.display()));
-                    failed.push(e);
+                    let msg = format!("couldn't restore {}: {err}", e.path.display());
+                    failed.push((e, msg));
                 }
             }
         }
         // The index is kept oldest first (failed is newest first).
         failed.reverse();
-        keep.extend(failed);
+        for (e, msg) in failed {
+            errors.push(msg);
+            keep.push(e);
+        }
         keep.sort_by_key(|e| e.turn);
         s.entries = keep;
         if let Some(Err(err)) = s.dir.as_ref().map(|d| write_index(d, &s.entries)) {
@@ -235,6 +240,32 @@ mod tests {
         assert_eq!(cp.restore_from(1), Ok(1));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "a1");
         assert_eq!(index(&dir), "");
+    }
+
+    #[test]
+    fn older_restore_supersedes_newer_failure() {
+        let dir = super::super::test_dir("checkpoint-supersede");
+        let cp = Checkpoints::default();
+        cp.open(dir.join("cp"));
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "v1").unwrap();
+        cp.begin_turn(1);
+        cp.before_change(&a); // 1-0 = v1
+        std::fs::write(&a, "v2").unwrap();
+        cp.begin_turn(5);
+        cp.before_change(&a); // 5-1 = v2
+        std::fs::write(&a, "v3").unwrap();
+
+        // The newer backup is lost; the older one still puts back v1.
+        std::fs::remove_file(dir.join("cp/5-1")).unwrap();
+        assert_eq!(cp.restore_from(1), Ok(1));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1");
+        assert_eq!(index(&dir), "");
+
+        // Even if the backup comes back, a retry can't put v2 over v1.
+        std::fs::write(dir.join("cp/5-1"), "v2").unwrap();
+        assert_eq!(cp.restore_from(1), Ok(0));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1");
     }
 
     #[test]
