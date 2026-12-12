@@ -78,10 +78,10 @@ impl Config {
         Config::load_in(&std::env::current_dir().unwrap_or_default())
     }
 
-    /// The user's config, then the project's in `dir` if that folder is trusted.
+    /// The user's config, then the project's in `dir` if that folder (or, in a worktree, its origin) is trusted.
     fn load_in(dir: &Path) -> Result<Config, String> {
         let mut cfg = Config::default();
-        let project = is_trusted_dir(dir).then(|| dir.join(".claude-jr.json"));
+        let project = is_trusted_dir(&origin(dir)).then(|| dir.join(".claude-jr.json"));
         for path in std::iter::once(config_dir().join("config.json")).chain(project) {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let file: Config = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -287,6 +287,21 @@ mod tests {
         trust_dir(&dir).unwrap();
         assert!(is_trusted_dir(&dir));
         assert_eq!(Config::load_in(&dir).unwrap().mode.as_deref(), Some("bypass"));
+    }
+
+    #[test]
+    fn a_worktree_of_a_trusted_folder_loads_its_project_config() {
+        let _g = files();
+        let repo = crate::tools::test_dir("trust-origin");
+        let tree = crate::tools::test_dir("trust-origin-tree");
+        std::fs::write(tree.join(".claude-jr.json"), r#"{"mode":"plan"}"#).unwrap();
+        trust_dir(&repo).unwrap();
+        let value = format!("{}\t{}\tb\tc", repo.display(), tree.display());
+        // SAFETY: only origin() reads this, and the tests that use it hold FILES.
+        unsafe { std::env::set_var(crate::work::worktree::ENV, value) };
+        let mode = Config::load_in(&tree).unwrap().mode;
+        unsafe { std::env::remove_var(crate::work::worktree::ENV) };
+        assert_eq!(mode.as_deref(), Some("plan"));
     }
 
     fn reset_user_files() {
