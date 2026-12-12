@@ -179,6 +179,29 @@ fn update_checks_in_the_background() {
     app.exited(0);
 }
 
+/// Quitting while /update runs waits for it: killing it halfway through
+/// replacing the binary could leave no binary at all (Windows).
+#[test]
+fn quitting_waits_for_the_update() {
+    let mut world = World::new("update-quit", &[("MOCK_ROUNDS", "0")]);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    world.env = vec![("CLAUDE_JR_RELEASES".into(), format!("http://{}", server.local_addr().unwrap()))];
+    let mut app = world.start(&["-y"]);
+    app.send("/update\r");
+    let (mut stream, _) = server.accept().unwrap();
+    app.send(CTRL_D);
+    app.expect("Waiting for the update to finish");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(app.child.try_wait().unwrap().is_none(), "the app quit in the middle of the update");
+
+    let version = env!("CARGO_PKG_VERSION");
+    let reply = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{version}", version.len());
+    stream.write_all(reply.as_bytes()).unwrap();
+    drop(stream);
+    app.expect(&format!("claude-jr {version} is the newest version."));
+    app.exited(0);
+}
+
 #[test]
 fn logout_says_so_when_the_saved_key_cannot_be_removed() {
     let world = World::new("logout-fails", &[("MOCK_ROUNDS", "0")]);

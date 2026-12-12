@@ -161,6 +161,22 @@ pub fn run(cfg: agent::Config, bottom: bool) -> io::Result<()> {
         last_draw = Instant::now();
         pending = false;
     }
+    // Exiting would kill /update's thread, maybe between moving the old
+    // binary aside and putting the new one in its place.
+    if app.updating {
+        app.note("Waiting for the update to finish…", text::DIM);
+        let (live, cursor) = app.live();
+        term.draw(&mut app.commits, live, cursor)?;
+        while app.updating {
+            match rx.recv() {
+                Ok(m @ Msg::Updated(_)) => app.handle(m),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        let (live, cursor) = app.live();
+        term.draw(&mut app.commits, live, cursor)?;
+    }
     if let Some(tools) = app.agent.tools.get() {
         tools.shutdown();
     }
