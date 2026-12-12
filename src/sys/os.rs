@@ -74,6 +74,20 @@ pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     Ok((info.volume as u64, (info.index_high as u64) << 32 | info.index_low as u64))
 }
 
+/// Gives `file`, a new copy meant to be renamed over the file `old` describes,
+/// that file's owner and group. False when the copy can't stand in for it:
+/// other names link to the old file, or its owner can't be given away.
+#[cfg(unix)]
+pub fn take_place(file: &File, old: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    old.nlink() <= 1 && std::os::unix::fs::fchown(file, Some(old.uid()), Some(old.gid())).is_ok()
+}
+
+#[cfg(windows)]
+pub fn take_place(_file: &File, _old: &std::fs::Metadata) -> bool {
+    true
+}
+
 /// Takes `file` for this process until it is closed, if no one else has:
 /// false means another holder (another window on the same conversation).
 /// The file can still be read and written by anyone.

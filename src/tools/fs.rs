@@ -112,9 +112,10 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 
 /// Writes a temp file beside `path` and renames it over, so a write that
 /// fails part-way (a full disk) leaves the original whole. Keeps symlinks and
-/// permissions. Where that way isn't open (a folder that can't be written to
-/// though the file can, a file mounted alone into a container), the file is
-/// written in place, as it always was.
+/// permissions, owner, group and hard links. Where that way isn't open (a
+/// folder that can't be written to though the file can, a file mounted alone
+/// into a container, a hard-linked file, one whose owner we can't give the
+/// copy), the file is written in place, as it always was.
 fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let path = match fs::canonicalize(path) {
         Ok(p) => p,
@@ -134,9 +135,15 @@ fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         _ => {}
     }
     let Ok(mut f) = fs::File::create(&tmp) else { return fs::write(&path, bytes) };
+    let old = fs::metadata(&path).ok();
+    if old.as_ref().is_some_and(|m| !crate::sys::os::take_place(&f, m)) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return fs::write(&path, bytes);
+    }
     let written = (|| {
         std::io::Write::write_all(&mut f, bytes)?;
-        if let Ok(m) = fs::metadata(&path) {
+        if let Some(m) = &old {
             f.set_permissions(m.permissions())?;
         }
         f.sync_all()
@@ -359,6 +366,21 @@ mod tests {
         assert!(t.run("read", &json!({"path": "b.txt"}), &no).unwrap().contains("     1\told"));
         t.run("write", &write, &no).unwrap();
         t.run("write", &json!({"path": "a.txt", "content": "new"}), &no).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edits_keep_hard_links() {
+        use std::os::unix::fs::MetadataExt;
+        let (t, dir) = test_tools("hard-link");
+        let no = AtomicBool::new(false);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::hard_link(dir.join("a.txt"), dir.join("b.txt")).unwrap();
+        let ino = std::fs::metadata(dir.join("a.txt")).unwrap().ino();
+        let edit = json!({"path": "a.txt", "old_string": "one", "new_string": "two"});
+        t.run("edit", &edit, &no).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "two\n");
+        assert_eq!(std::fs::metadata(dir.join("a.txt")).unwrap().ino(), ino);
     }
 
     #[test]
