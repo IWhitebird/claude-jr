@@ -199,7 +199,20 @@ pub fn user_settings() -> serde_json::Value {
 /// Sets one value in the user's config file, keeping everything else in it.
 /// `key` can be nested with dots: "sandbox.enabled".
 pub fn set_user_setting(key: &str, value: serde_json::Value) -> std::io::Result<()> {
-    let mut root = user_settings();
+    // Start from the file as it is; one that can't be read or parsed is left
+    // alone rather than written over with just this value.
+    let path = config_dir().join("config.json");
+    let mut root = match std::fs::read_to_string(&path) {
+        Ok(text) if text.trim().is_empty() => serde_json::json!({}),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e),
+    };
+    if !root.is_object() {
+        let e = format!("{}: not a JSON object", path.display());
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e));
+    }
     let mut node = &mut root;
     let mut parts = key.split('.').peekable();
     while let Some(part) = parts.next() {
@@ -214,7 +227,7 @@ pub fn set_user_setting(key: &str, value: serde_json::Value) -> std::io::Result<
     }
     std::fs::create_dir_all(config_dir())?;
     let text = serde_json::to_string_pretty(&root).map_err(std::io::Error::other)?;
-    std::fs::write(config_dir().join("config.json"), text + "\n")
+    std::fs::write(path, text + "\n")
 }
 
 /// Where /login keeps the API key.
@@ -356,6 +369,17 @@ mod tests {
         assert!(text.ends_with("}\n") && text.contains("\n  \"sandbox\""), "pretty printed: {text}");
         std::fs::write(config_dir().join("config.json"), "garbage").unwrap();
         assert_eq!(user_settings(), serde_json::json!({}), "an unreadable file counts as empty");
+        // But setting a value doesn't write over a file it couldn't read.
+        let broken = "{\"model\": \"m\", \"allow\": [\"edit\"],}";
+        std::fs::write(config_dir().join("config.json"), broken).unwrap();
+        assert!(set_user_setting("effort", serde_json::json!("low")).is_err());
+        assert_eq!(std::fs::read_to_string(config_dir().join("config.json")).unwrap(), broken);
+        std::fs::write(config_dir().join("config.json"), "[1]").unwrap();
+        assert!(set_user_setting("effort", serde_json::json!("low")).is_err(), "not an object");
+        // An empty file is like no file.
+        std::fs::write(config_dir().join("config.json"), " \n").unwrap();
+        set_user_setting("effort", serde_json::json!("low")).unwrap();
+        assert_eq!(user_settings(), serde_json::json!({"effort": "low"}));
         reset_user_files();
     }
 
