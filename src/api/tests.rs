@@ -882,3 +882,17 @@ data: {"type":"message_stop"}
     assert_eq!((u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens), (500, 20, 60));
     assert_eq!(u.output_tokens, 9);
 }
+
+/// The context figure is one sampling's prompt plus the reply, not the
+/// cumulative input that server tools add up across samplings.
+#[test]
+fn the_context_size_is_not_the_cumulative_input() {
+    let sse = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":1}}}
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hi"}}
+data: {"type":"content_block_stop","index":0}
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":500,"cache_read_input_tokens":60,"output_tokens":9}}
+data: {"type":"message_stop"}
+"#;
+    let reply = read_sse(sse.as_bytes(), &AtomicBool::new(false), SILENCE_LIMIT, &mut |_| {}).unwrap();
+    assert_eq!(reply.usage.context(), 10 + 20 + 30 + 9);
+}

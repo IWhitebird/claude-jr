@@ -87,6 +87,9 @@ pub(super) fn read_sse(
         match ev["type"].as_str().unwrap_or("") {
             "message_start" => {
                 usage = Usage::deserialize(&ev["message"]["usage"]).unwrap_or_default();
+                // The context size; message_delta's counts add up samplings.
+                usage.prompt_tokens =
+                    usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens;
             }
             "content_block_start" => {
                 let block = ev["content_block"].take();

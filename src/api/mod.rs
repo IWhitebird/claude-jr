@@ -74,12 +74,20 @@ pub struct Usage {
     pub cache_creation_input_tokens: u64,
     #[serde(default)]
     pub cache_read_input_tokens: u64,
+    /// One sampling's prompt (input and cache), when the counts above are
+    /// cumulative over several (server tools); 0 when they are not.
+    #[serde(skip)]
+    pub prompt_tokens: u64,
 }
 
 impl Usage {
     /// Tokens in the context window after this reply.
     pub fn context(&self) -> u64 {
-        self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens + self.output_tokens
+        let prompt = match self.prompt_tokens {
+            0 => self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens,
+            n => n,
+        };
+        prompt + self.output_tokens
     }
 }
 
