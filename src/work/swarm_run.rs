@@ -75,7 +75,7 @@ pub fn run(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_in(
+pub(super) fn run_in(
     swarm: &Swarm,
     task: &Value,
     id: &str,
@@ -97,9 +97,14 @@ fn run_in(
         };
         let path = work.join(&rel);
         // A path that can't be written ("a" beside "a/b", a name the OS refuses)
-        // fails the same way for every worker: refuse it like a bad one.
+        // fails the same way for every worker: refuse it like a bad one. Anything
+        // else (a full disk, no permission) is this machine's: leave it to another.
         let written = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::write(&path, text));
         if let Err(e) = written {
+            use std::io::ErrorKind::*;
+            if !matches!(e.kind(), NotADirectory | IsADirectory | AlreadyExists | InvalidFilename | InvalidInput) {
+                return Err(format!("can't write {}: {e}", path.display()));
+            }
             bad.push(format!("{name} ({e})"));
             continue;
         }

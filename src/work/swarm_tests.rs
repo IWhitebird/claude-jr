@@ -514,3 +514,21 @@ fn a_task_whose_files_cant_be_written_gets_that_as_its_result() {
     let result = fake.body("jobs/j/results/t.json").unwrap();
     assert!(result["error"].as_str().unwrap().contains("a/b"), "{result}");
 }
+
+#[cfg(unix)] // /dev/full: a disk that is always full
+#[test]
+fn a_task_whose_files_this_machine_cant_write_is_left_for_another_worker() {
+    let fake = Fake::start();
+    let swarm = fake.swarm("j");
+    let home = std::env::temp_dir().join(format!("claudejr-swarm-full-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join("work")).unwrap();
+    std::os::unix::fs::symlink("/dev/full", home.join("work/f")).unwrap();
+    let task = json!({ "id": "t", "prompt": "p", "files": { "f": "x" } });
+    let mut hold = Hold::new(&swarm, "t", "me");
+    assert!(hold.take(false).unwrap());
+    let outcome = crate::work::swarm_run::run_in(&swarm, &task, "t", &mut hold, &[], &AtomicBool::new(false), &home);
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(outcome.is_err(), "a full disk here is not the task's result");
+    assert!(fake.body("jobs/j/results/t.json").is_none());
+}
