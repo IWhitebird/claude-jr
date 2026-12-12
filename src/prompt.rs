@@ -126,8 +126,8 @@ fn remember_in(dir: &Path, note: &str) -> std::io::Result<PathBuf> {
     } else {
         dir.join("AGENTS.md")
     };
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
-    let sep = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
+    let existing = std::fs::read(&path).unwrap_or_default();
+    let sep = if existing.is_empty() || existing.ends_with(b"\n") { "" } else { "\n" };
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     writeln!(f, "{sep}- {}", note.trim())?;
     Ok(path)
@@ -289,6 +289,12 @@ mod tests {
         std::fs::write(other.join("AGENTS.md"), "").unwrap();
         assert_eq!(remember_in(&other, "y").unwrap(), other.join("AGENTS.md"));
         assert_eq!(std::fs::read_to_string(other.join("AGENTS.md")).unwrap(), "- y\n");
+
+        // A file that isn't UTF-8 (Latin-1 "café") still gets the note on a line of its own.
+        let latin = crate::tools::test_dir("prompt-remember-latin1");
+        std::fs::write(latin.join("AGENTS.md"), b"caf\xe9").unwrap();
+        remember_in(&latin, "z").unwrap();
+        assert_eq!(std::fs::read(latin.join("AGENTS.md")).unwrap(), b"caf\xe9\n- z\n");
     }
 
     #[test]
