@@ -116,7 +116,8 @@ impl Shell {
             let file: String =
                 file.chars().flat_map(|c| if "'‘’‚‛".contains(c) { vec![c, c] } else { vec![c] }).collect();
             return format!(
-                "& {{\n{cmd}\n}} 2>&1\n$rc = if ($LASTEXITCODE) {{ $LASTEXITCODE }} elseif ($?) {{ 0 }} else {{ 1 }}\n\
+                "& {{\n{cmd}\n$global:__ok = $?\n}} 2>&1\n\
+                 $rc = if ($__ok) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }}\n\
                  [IO.File]::WriteAllText('{file}', (Get-Location).Path)\nexit $rc"
             );
         }
@@ -156,6 +157,14 @@ mod tests {
         assert_eq!(ps.merged("dir"), "& {\ndir\n} 2>&1");
         let script = ps.reporting("cd sub", Path::new("C:\\t\\x.cwd"));
         assert!(script.contains("WriteAllText('C:\\t\\x.cwd', (Get-Location).Path)") && script.ends_with("exit $rc"));
+        // The status of the command's last statement is saved inside the block,
+        // before anything resets $?, and decides the exit code; a stale
+        // $LASTEXITCODE only gives the number for a failure.
+        assert!(script.starts_with("& {\ncd sub\n$global:__ok = $?\n} 2>&1\n"), "{script}");
+        assert!(
+            script.contains("$rc = if ($__ok) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }"),
+            "{script}"
+        );
         let args: Vec<_> = ps.command("dir").get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args.last().unwrap(), "dir");
         assert!(args.contains(&"-NoProfile".to_string()));
