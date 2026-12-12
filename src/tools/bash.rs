@@ -63,7 +63,7 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
     let cmd = input["command"].as_str().ok_or("missing command")?;
     let cwd = t.cwd.lock().unwrap().clone();
     if input["background"] == true {
-        return t.jobs.start(cmd, &cwd);
+        return t.jobs.start(cmd, &cwd, &t.live);
     }
     let timeout = Duration::from_secs(input["timeout"].as_u64().unwrap_or(120).clamp(1, 600));
 
@@ -88,6 +88,7 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
     let mut child = spawn(&script, &cwd)?;
     let pid = child.id();
     t.running.lock().unwrap().push(pid);
+    t.live.lock().unwrap().push(pid);
     let out = Arc::new(Mutex::new(Capped::new(MAX_BYTES)));
     let done = read_into(&mut child, out.clone());
 
@@ -126,6 +127,7 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
     };
 
     t.running.lock().unwrap().retain(|&p| p != pid);
+    t.live.lock().unwrap().retain(|&p| p != pid);
     os::release(pid);
     if !pipe_closed {
         let _ = done.recv_timeout(Duration::from_millis(300));
@@ -257,8 +259,9 @@ impl Job {
 }
 
 impl Jobs {
-    fn start(&self, cmd: &str, cwd: &std::path::Path) -> Output {
+    fn start(&self, cmd: &str, cwd: &std::path::Path, live: &Arc<Mutex<Vec<u32>>>) -> Output {
         let mut child = spawn(&shell().merged(cmd), cwd)?;
+        live.lock().unwrap().push(child.id());
         let mut list = self.0.list.lock().unwrap();
         // Drop the oldest finished jobs and their output; running ones stay.
         let finished = list.iter().filter(|j| j.status.lock().unwrap().is_some()).count();
@@ -294,10 +297,12 @@ impl Jobs {
 
         let inner = self.0.clone();
         let reaper_job = job.clone();
+        let live = live.clone();
         let _ = thread::Builder::new().name("job-wait".into()).spawn(move || {
             let status = child.wait();
             // Set before the pid is let go (with `child`), so a kill can't reach a reused pid.
             let mut slot = reaper_job.status.lock().unwrap();
+            live.lock().unwrap().retain(|&p| p != reaper_job.pid);
             os::release(reaper_job.pid);
             let status = match status {
                 Ok(s) => match s.code() {
@@ -682,6 +687,22 @@ mod tests {
         wait_until("shutdown to stop the rest", || t.running_jobs() == 0);
         let status: Vec<bool> = t.jobs().iter().map(|j| j.2).collect();
         assert_eq!(status, [false, false]);
+    }
+
+    #[test]
+    fn shutdown_stops_what_subagents_started() {
+        let (t, _dir) = test_tools("bash-sub-shutdown");
+        let sub = t.child();
+        tool(&sub, "bash", json!({"command": "sleep 30", "background": true})).unwrap();
+        let started = Instant::now();
+        thread::scope(|s| {
+            let fg = s.spawn(|| tool(&sub, "bash", json!({"command": "sleep 30"})));
+            wait_until("the command to start", || !sub.running.lock().unwrap().is_empty());
+            t.shutdown();
+            assert!(fg.join().unwrap().is_err());
+        });
+        wait_until("shutdown to stop the subagent's job", || sub.running_jobs() == 0);
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

@@ -77,6 +77,9 @@ pub struct Tools {
     jobs: bash::Jobs,
     /// Foreground commands running right now (several, with subagents).
     running: Mutex<Vec<u32>>,
+    /// Everything still running that this session's agents started, the
+    /// subagents' too, so stopping the main agent's tools stops it all.
+    live: Arc<Mutex<Vec<u32>>>,
     todos: Mutex<Vec<todo::Todo>>,
     skills: Arc<Vec<Skill>>,
     pub mcp: Arc<mcp::Servers>,
@@ -93,6 +96,7 @@ impl Tools {
             seen: Mutex::default(),
             jobs: bash::Jobs::default(),
             running: Mutex::default(),
+            live: Arc::default(),
             todos: Mutex::default(),
             skills: Arc::new(skills),
             mcp: Arc::new(mcp),
@@ -113,6 +117,7 @@ impl Tools {
             seen: Mutex::default(),
             jobs: bash::Jobs::default(),
             running: Mutex::default(),
+            live: self.live.clone(),
             todos: Mutex::default(),
             skills: self.skills.clone(),
             mcp: self.mcp.clone(),
@@ -277,6 +282,9 @@ impl Tools {
         }
         self.jobs.kill_all();
         if !self.sub {
+            for &pid in self.live.lock().unwrap().iter() {
+                crate::sys::os::kill_tree(pid);
+            }
             self.mcp.stop();
         }
     }
