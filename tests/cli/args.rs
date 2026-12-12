@@ -172,3 +172,25 @@ fn a_slow_pipe_is_said_to_be_left_out() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("standard input"), "no word that the pipe was left out: {err}");
 }
+
+#[test]
+fn help_version_and_the_like_after_p_are_not_its_prompt() {
+    let e = Env::new();
+    for flag in ["-h", "--help"] {
+        let o = e.run(&["-p", flag]);
+        ok(&o);
+        assert!(o.out.starts_with("usage: claudejr"), "-p {flag}: {}", o.out);
+    }
+    for flag in ["-V", "--version"] {
+        let o = e.run(&["-p", flag]);
+        ok(&o);
+        assert_eq!(o.out.trim(), format!("claude-jr {}", env!("CARGO_PKG_VERSION")), "-p {flag}");
+    }
+    // Text piped in doesn't change that.
+    let path = e.root.join("prompt.txt");
+    std::fs::write(&path, b"summarize this").unwrap();
+    let o = exec_with(e.command(&["-y", "-p", "--help"]), std::fs::File::open(&path).unwrap().into());
+    ok(&o);
+    assert!(o.out.starts_with("usage: claudejr"), "{}", o.out);
+    assert!(e.requests().is_empty(), "nothing was sent: {}", e.requests_text());
+}

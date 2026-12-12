@@ -77,6 +77,7 @@ pub enum Cli {
 pub fn parse_args() -> Result<Cli, String> {
     let mut args = Args::default();
     let mut it = std::env::args().skip(1).peekable();
+    let mut read_piped = false;
     if it.peek().is_some_and(|a| a == "task") {
         return Ok(Cli::Task(it.skip(1).collect()));
     }
@@ -96,10 +97,11 @@ pub fn parse_args() -> Result<Cli, String> {
         let mut value = || it.next().ok_or_else(|| format!("{a} needs a value"));
         match a.as_str() {
             // With nothing after it (or an option), the prompt is whatever is
-            // piped in; otherwise what is piped in goes with the prompt.
+            // piped in (read after the loop, so --help and the like still
+            // win); otherwise what is piped in goes with the prompt.
             "-p" | "--print" => match it.next_if(|next| !OPTIONS.contains(&next.as_str())) {
                 Some(prompt) => args.prompt = Some(with_piped(prompt)),
-                None => args.prompt = Some(piped()?),
+                None => read_piped = true,
             },
             "-m" | "--model" => args.model = Some(value()?),
             "-e" | "--effort" => args.effort = Some(value()?),
@@ -127,6 +129,9 @@ pub fn parse_args() -> Result<Cli, String> {
             _ => return Err(format!("unknown argument: {a}\n\n{USAGE}")),
         }
     }
+    if read_piped && args.prompt.is_none() {
+        args.prompt = Some(piped()?);
+    }
     if args.prompt.as_ref().is_some_and(|p| p.trim().is_empty()) {
         return Err("-p needs a prompt; it was empty".into());
     }
@@ -151,6 +156,14 @@ const OPTIONS: &[&str] = &[
     "--output-format",
     "--log",
     "--max-cost",
+    "-h",
+    "--help",
+    "-V",
+    "--version",
+    "--sessions",
+    "--update",
+    "-p",
+    "--print",
 ];
 
 /// The most taken from standard input; beyond it is left out and said so.
