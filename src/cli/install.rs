@@ -210,7 +210,7 @@ fn set_json_server(path: &Path, server: Option<Value>) -> Result<bool, String> {
             config["mcpServers"][NAME] = server;
         }
         None => {
-            if let Some(servers) = config["mcpServers"].as_object_mut() {
+            if let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut) {
                 servers.remove(NAME);
             }
         }
@@ -387,6 +387,19 @@ mod tests {
         assert_eq!(replaced, "a = 1\n\n[later]\nb = 2\n\n[mcp_servers.claude-jr]\ncommand = \"new\"\n");
         assert_eq!(set_toml_server(&added, None), mine);
         assert_eq!(set_toml_server(&format!("{table}\n"), None), "");
+    }
+
+    #[test]
+    fn uninstalling_leaves_a_json_config_without_claude_jr_alone() {
+        let dir = std::env::temp_dir().join(format!("claudejr-uninstall-{}", std::process::id()));
+        let missing = dir.join(".cursor").join("mcp.json");
+        assert_eq!(set_json_server(&missing, None), Ok(false));
+        assert!(!dir.exists(), "no file or directory is made");
+        let other = dir.join("other.json");
+        write(&other, "{\"other\":1}").unwrap();
+        assert_eq!(set_json_server(&other, None), Ok(false));
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "{\"other\":1}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
