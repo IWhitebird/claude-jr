@@ -120,8 +120,16 @@ fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let path = match fs::canonicalize(path) {
         Ok(p) => p,
         // A dangling link: there's no original to keep whole, and writing
-        // through the link creates its target.
+        // through the link creates its target, and the target's folders.
         Err(_) if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) => {
+            let mut target = path.to_path_buf();
+            for _ in 0..40 {
+                let Ok(next) = fs::read_link(&target) else { break };
+                target = target.parent().map_or(next.clone(), |d| d.join(&next));
+            }
+            if let Some(dir) = target.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
             return fs::write(path, bytes);
         }
         Err(_) => path.to_path_buf(),
@@ -667,5 +675,15 @@ mod tests {
         assert!(fs::symlink_metadata(dir.join("config.toml")).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(dir.join("config.local.toml")).unwrap(), "x = 1");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no temp file left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_through_a_dangling_link_creates_its_targets_folders() {
+        let (t, dir) = test_tools("fs-dangling-dirs");
+        std::os::unix::fs::symlink("config/.env.local", dir.join(".env")).unwrap();
+        run(&t, "write", json!({"path": ".env", "content": "X=1"})).unwrap();
+        assert!(fs::symlink_metadata(dir.join(".env")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(dir.join("config/.env.local")).unwrap(), "X=1");
     }
 }
