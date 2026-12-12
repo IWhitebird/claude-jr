@@ -69,21 +69,25 @@ fn read() -> Option<String> {
 /// them, so other projects sharing the old folder name don't inherit them.
 fn read_in(cwd: &std::path::Path) -> Option<String> {
     let file = path_in(cwd);
-    std::fs::read_to_string(&file).ok().or_else(|| {
-        let old_dir = crate::store::config::data_dir().join("memory").join(legacy_name(cwd));
-        let old = old_dir.join("MEMORY.md");
-        if !old.is_file() {
-            return None;
-        }
-        let moved =
-            file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::rename(&old, &file).is_ok();
-        if moved {
-            let _ = std::fs::remove_dir(&old_dir); // only if now empty
-            std::fs::read_to_string(&file).ok()
-        } else {
-            std::fs::read_to_string(old).ok()
-        }
-    })
+    match std::fs::read_to_string(&file) {
+        Ok(text) => return Some(text),
+        // Unreadable (not UTF-8, no permission): leave it, never move old notes over it.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return None,
+        Err(_) => {}
+    }
+    let old_dir = crate::store::config::data_dir().join("memory").join(legacy_name(cwd));
+    let old = old_dir.join("MEMORY.md");
+    if !old.is_file() {
+        return None;
+    }
+    let moved =
+        file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::rename(&old, &file).is_ok();
+    if moved {
+        let _ = std::fs::remove_dir(&old_dir); // only if now empty
+        std::fs::read_to_string(&file).ok()
+    } else {
+        std::fs::read_to_string(old).ok()
+    }
 }
 
 /// The notes, for the system prompt.
@@ -208,6 +212,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path_in(mine)).unwrap(), "- my-app note\n");
         assert_eq!(read_in(other), None);
         assert_eq!(read_in(mine).unwrap(), "- my-app note\n");
+    }
+
+    #[test]
+    fn an_unreadable_notes_file_is_not_replaced_by_old_notes() {
+        super::super::test_home();
+        let mine = std::path::Path::new("/zq/latin1-app");
+        let old_dir = crate::store::config::data_dir().join("memory").join(legacy_name(mine));
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("MEMORY.md"), "- stale note\n").unwrap();
+        let file = path_in(mine);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let current = b"- caf\xe9 note\n"; // saved as Latin-1, not UTF-8
+        std::fs::write(&file, current).unwrap();
+        assert_eq!(read_in(mine), None);
+        assert_eq!(std::fs::read(&file).unwrap(), current);
+        assert!(old_dir.join("MEMORY.md").is_file());
     }
 
     #[test]
