@@ -56,8 +56,7 @@ pub(super) fn token(env: Env, kept: &Kept) -> Result<String> {
         return Ok(token.clone());
     }
     let how = "set VERTEX_ACCESS_TOKEN, or install gcloud and run `gcloud auth login`";
-    let out = std::process::Command::new(set(env, "CLAUDE_JR_GCLOUD").unwrap_or_else(|| "gcloud".into()))
-        .args(["auth", "print-access-token"])
+    let out = gcloud(&set(env, "CLAUDE_JR_GCLOUD").unwrap_or_else(|| "gcloud".into()), cfg!(windows))
         .stdin(std::process::Stdio::null())
         .output();
     let out = match out {
@@ -72,6 +71,18 @@ pub(super) fn token(env: Env, kept: &Kept) -> Result<String> {
     }
     *kept = Some((token.clone(), Instant::now()));
     Ok(token)
+}
+
+/// The command that prints gcloud's token. On Windows the Cloud SDK ships
+/// gcloud.cmd, which a bare name only finds through the command interpreter.
+fn gcloud(program: &str, windows: bool) -> std::process::Command {
+    let by_name = windows && !program.contains(['/', '\\']) && std::path::Path::new(program).extension().is_none();
+    let mut cmd = std::process::Command::new(if by_name { "cmd" } else { program });
+    if by_name {
+        cmd.args(["/C", program]);
+    }
+    cmd.args(["auth", "print-access-token"]);
+    cmd
 }
 
 #[cfg(test)]
@@ -101,6 +112,21 @@ mod tests {
         assert!(address(&e, "m").unwrap().starts_with("http://gw:8080/v1/projects/p/locations/global/"));
         let none = env(&[("ANTHROPIC_VERTEX_PROJECT_ID", " ")]);
         assert!(address(&none, "m").unwrap_err().to_string().contains("ANTHROPIC_VERTEX_PROJECT_ID"));
+    }
+
+    #[test]
+    fn on_windows_a_bare_gcloud_is_run_by_the_command_interpreter() {
+        let line = |c: std::process::Command| {
+            let mut v = vec![c.get_program().to_string_lossy().into_owned()];
+            v.extend(c.get_args().map(|a| a.to_string_lossy().into_owned()));
+            v
+        };
+        // The Cloud SDK ships gcloud.cmd, which only cmd finds on PATH.
+        assert_eq!(line(gcloud("gcloud", true)), ["cmd", "/C", "gcloud", "auth", "print-access-token"]);
+        assert_eq!(line(gcloud("gcloud", false)), ["gcloud", "auth", "print-access-token"]);
+        // A path or a name with an extension is run as given.
+        assert_eq!(line(gcloud(r"C:\sdk\gcloud.cmd", true))[0], r"C:\sdk\gcloud.cmd");
+        assert_eq!(line(gcloud("gcloud.cmd", true))[0], "gcloud.cmd");
     }
 
     #[cfg(unix)] // symlinks, file modes and shell scripts as Unix has them
