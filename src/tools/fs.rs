@@ -111,25 +111,32 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 }
 
 /// Writes a temp file beside `path` and renames it over, so a write that
-/// fails (a full disk) leaves the original whole. Keeps symlinks and permissions.
+/// fails part-way (a full disk) leaves the original whole. Keeps symlinks and
+/// permissions. Where that way isn't open (a folder that can't be written to
+/// though the file can, a file mounted alone into a container), the file is
+/// written in place, as it always was.
 fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.claude-jr-tmp"));
-    let done = (|| {
-        let mut f = fs::File::create(&tmp)?;
+    let Ok(mut f) = fs::File::create(&tmp) else { return fs::write(&path, bytes) };
+    let written = (|| {
         std::io::Write::write_all(&mut f, bytes)?;
         if let Ok(m) = fs::metadata(&path) {
             f.set_permissions(m.permissions())?;
         }
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, &path)
+        f.sync_all()
     })();
-    if done.is_err() {
+    drop(f);
+    if let Err(e) = written {
         let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    done
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return fs::write(&path, bytes);
+    }
+    Ok(())
 }
 
 fn remember(t: &Tools, path: &Path) {
@@ -546,6 +553,26 @@ mod tests {
         assert_eq!(t.checkpoints.restore_from(0), Ok(2));
         assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "before");
         assert!(!dir.join("new.txt").exists());
+    }
+
+    /// A file that can be written in a folder that can't (no temp file can be
+    /// made beside it) is still written, in place.
+    #[test]
+    #[cfg(unix)]
+    fn a_file_in_a_folder_that_cannot_be_written_to_is_still_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, dir) = test_tools("fs-readonly-dir");
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("f.txt"), "old").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        // (Root can write anywhere: nothing to show then.)
+        if fs::File::create(locked.join("probe")).is_err() {
+            run(&t, "edit", json!({"path": "locked/f.txt", "old_string": "old", "new_string": "new"})).unwrap();
+            assert_eq!(fs::read_to_string(locked.join("f.txt")).unwrap(), "new");
+            assert!(fs::read_dir(&locked).unwrap().count() == 1, "nothing is left beside it");
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
