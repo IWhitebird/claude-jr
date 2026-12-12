@@ -289,3 +289,32 @@ fn a_session_in_a_worktree_says_where_its_work_is() {
     app.exited(0);
     assert_eq!(git(&["worktree", "list"]).lines().count(), before);
 }
+
+/// /login during a turn keeps the queued messages in the order they were typed.
+#[test]
+fn logging_in_while_busy_keeps_the_queue_in_order() {
+    let world =
+        World::new("busylogin", &[("MOCK_SCENARIO", "bench"), ("MOCK_DELAY_MS", "20"), ("MOCK_TEXT_CHARS", "6000")]);
+    let mut app = world.start(&["-y"]);
+    app.send("go\r");
+    app.expect_all(&["esc to stop", "writing"]);
+    app.send("second\r");
+    app.expect("queued: second");
+    app.send("third\r");
+    app.expect("queued: second (+1 more)");
+    app.send("/login\r");
+    app.expect("Paste your Anthropic API key");
+    app.send("sk-ant-test-0123\r");
+    app.expect("Saved your API key to");
+    app.send(ESC);
+    app.expect_all(&["Stopped.", "writing"]);
+    app.send(ESC);
+    app.expect("Stopped.");
+    app.send(ESC);
+    app.expect("ask anything");
+    let log = world.log();
+    let (second, third) = (log.find(r#""text": "second""#), log.find(r#""text": "third""#));
+    assert!(second.is_some() && third.is_some(), "both queued messages were sent");
+    assert!(second < third, "second was sent before third");
+    app.exit();
+}

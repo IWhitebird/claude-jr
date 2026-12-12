@@ -201,8 +201,12 @@ impl App {
         self.send_queued();
     }
 
-    /// Sends the next queued message, if any.
+    /// Sends the next queued message, if any and no turn is running (a
+    /// running turn would queue it again, at the back).
     pub(super) fn send_queued(&mut self) {
+        if self.work.is_some() {
+            return;
+        }
         if let Some(q) = self.queued.pop_front() {
             self.submit(q);
         }
