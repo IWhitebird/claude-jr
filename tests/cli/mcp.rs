@@ -276,3 +276,18 @@ fn every_task_under_a_budget_joins_its_group_even_started_at_once() {
     }
     mcp.json("wait_tasks", serde_json::json!({ "ids": ids }));
 }
+
+#[test]
+fn calls_still_running_when_the_input_closes_are_answered_before_the_server_leaves() {
+    let e = Env::with(&[("MOCK_CMD", "sleep 1.5"), ("MOCK_ROUNDS", "1")]);
+    let _git = repository(&e);
+    let mut mcp = McpClient::start(&e, &["-y"]);
+    let id = mcp.json("start_task", serde_json::json!({ "prompt": "slow work" }))["id"].as_str().unwrap().to_string();
+    mcp.send(&serde_json::json!({ "jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": { "name": "wait_tasks", "arguments": { "ids": [id] } } }));
+    assert!(mcp.close(), "still running 5 s after its input closed");
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut mcp.replies, &mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|err| panic!("{err}: {line:?}"));
+    assert_eq!(reply["id"], 100, "{reply}");
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("\"status\":\"done\""), "{reply}");
+}

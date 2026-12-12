@@ -112,6 +112,11 @@ pub fn run(mut options: Options) -> Result<(), String> {
         // Between calls the server only waits: what it loaded to start goes back.
         crate::sys::mem::trim();
     }
+    // Calls still under way are answered before the server leaves (a wait is
+    // bounded by MAX_WAIT), and a merge is not cut off between its steps.
+    for call in calls {
+        let _ = call.join();
+    }
     Ok(())
 }
 
