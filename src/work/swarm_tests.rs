@@ -7,7 +7,7 @@
 use super::*;
 use crate::api::bedrock::{Keys, hash};
 use crate::work::bucket::{Bucket, encode};
-use crate::work::swarm_run::finish;
+use crate::work::swarm_run::{finish, upload};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -318,6 +318,41 @@ fn the_first_result_stands() {
         (result["said"].as_i64(), result["worker"].as_str(), result["took_over"].as_bool()),
         (Some(2), Some("second"), Some(true))
     );
+}
+
+#[test]
+fn uploading_keeps_the_hold_and_stops_once_it_is_lost() {
+    let fake = Fake::start();
+    let swarm = fake.swarm("j");
+    let work = std::env::temp_dir().join(format!("claudejr-upload-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(work.join("out")).unwrap();
+    for name in ["a.txt", "out/b.txt"] {
+        std::fs::write(work.join(name), name).unwrap();
+    }
+    let supplied = [("a.txt".to_string(), "a.txt".to_string())];
+    let (go, stop) = (AtomicBool::new(false), AtomicBool::new(true));
+    let mut mine = Hold::new(&swarm, "t", "me");
+    assert!(mine.take(false).unwrap());
+    // The run ended late in the lease: uploading renews it, so nobody takes it over.
+    fake.later(50.0);
+    let files = upload(&swarm, &mut mine, "t", &work, &supplied, &go).unwrap();
+    assert_eq!(files.ok(), Some(vec!["out/b.txt".to_string()]));
+    fake.later(50.0);
+    assert!(!Hold::new(&swarm, "t", "other").take(true).unwrap(), "renewed while uploading");
+    // Told to stop: nothing more is uploaded.
+    let mut keep = Hold::new(&swarm, "u", "me");
+    assert!(keep.take(false).unwrap());
+    assert!(matches!(upload(&swarm, &mut keep, "u", &work, &supplied, &stop).unwrap(), Err(Outcome::Stopped)));
+    // Lost to another worker: nothing is uploaded over what its run makes.
+    fake.later(61.0);
+    let mut other = Hold::new(&swarm, "t", "other");
+    assert!(other.take(true).unwrap());
+    std::fs::write(work.join("out/b.txt"), "changed").unwrap();
+    assert!(matches!(upload(&swarm, &mut mine, "t", &work, &supplied, &go).unwrap(), Err(Outcome::Lost)));
+    let _ = std::fs::remove_dir_all(&work);
+    assert_eq!(lock(&fake.store).objects["jobs/j/files/t/out/b.txt"].0, b"out/b.txt");
+    assert!(fake.keys("jobs/j/files/u/").is_empty());
 }
 
 #[test]

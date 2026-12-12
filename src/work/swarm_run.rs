@@ -173,23 +173,10 @@ fn run_in(
         }
     };
 
-    // What it made: every file the task did not supply, or that changed.
-    let mut found = Vec::new();
-    files_under(&work, "", &mut found);
-    found.sort();
-    let mut files = Vec::new();
-    for (rel, path) in found {
-        let Ok(meta) = fs::metadata(&path) else { continue };
-        if meta.len() > MAX_UPLOAD {
-            continue;
-        }
-        let Ok(bytes) = fs::read(&path) else { continue };
-        if supplied.iter().any(|(name, text)| *name == rel && text.as_bytes() == bytes) {
-            continue;
-        }
-        swarm.bucket.put(&swarm.key(&format!("files/{id}/{rel}")), &bytes, Cond::Any)?;
-        files.push(rel);
-    }
+    let files = match upload(swarm, hold, id, &work, &supplied, stop)? {
+        Ok(files) => files,
+        Err(outcome) => return Ok(outcome),
+    };
 
     // What the run reported: one JSON object, with what it cost.
     let printed = fs::read_to_string(&report_path).unwrap_or_default();
@@ -213,6 +200,54 @@ fn run_in(
         result["error"] = json!(format!("stopped after {} s", limit.as_secs()));
     }
     finish(swarm, hold, id, result, cost)
+}
+
+/// Uploads what the run made: every file the task did not supply, or that
+/// changed. The hold is renewed as it goes and once more at the end, so a long
+/// upload keeps the task; Err(outcome) if it was lost or this worker is leaving.
+pub(super) fn upload(
+    swarm: &Swarm,
+    hold: &mut Hold,
+    id: &str,
+    work: &Path,
+    supplied: &[(String, String)],
+    stop: &AtomicBool,
+) -> Result<Result<Vec<String>, Outcome>, String> {
+    let renew_every = Duration::from_secs_f64(swarm.lease / 3.0);
+    let mut next_renewal = Instant::now();
+    let mut found = Vec::new();
+    files_under(work, "", &mut found);
+    found.sort();
+    let mut files = Vec::new();
+    let mut found = found.into_iter();
+    loop {
+        let next = found.next();
+        if next.is_some() && stop.load(Ordering::Relaxed) {
+            return Ok(Err(Outcome::Stopped));
+        }
+        // Before the first file, on schedule between them, and before the result.
+        if next.is_none() || Instant::now() >= next_renewal {
+            match hold.renew() {
+                Ok(false) => return Ok(Err(Outcome::Lost)),
+                Ok(true) => next_renewal = Instant::now() + renew_every,
+                Err(e) => {
+                    note!("swarm: renewing {id}: {e}");
+                    next_renewal = Instant::now() + renew_every.min(Duration::from_secs(2));
+                }
+            }
+        }
+        let Some((rel, path)) = next else { return Ok(Ok(files)) };
+        let Ok(meta) = fs::metadata(&path) else { continue };
+        if meta.len() > MAX_UPLOAD {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        if supplied.iter().any(|(name, text)| *name == rel && text.as_bytes() == bytes) {
+            continue;
+        }
+        swarm.bucket.put(&swarm.key(&format!("files/{id}/{rel}")), &bytes, Cond::Any)?;
+        files.push(rel);
+    }
 }
 
 /// Adds the cost to the bill and writes the result, if it is the first.
