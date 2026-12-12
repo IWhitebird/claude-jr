@@ -183,7 +183,10 @@ impl App {
             "logout" => {
                 let deleted = crate::store::config::delete_api_key();
                 let _ = self.agent.commands.send(Command::SetKey(String::new()));
-                self.has_key = false;
+                // Models on a cloud or another provider never needed Anthropic's key.
+                let m = &self.model;
+                self.has_key =
+                    crate::api::provider::resolve(m, &self.providers).is_some() || crate::api::cloud::of(m).is_some();
                 if let Err(e) = deleted {
                     let path = crate::store::config::config_dir().join("credentials");
                     self.note(&format!("Could not remove the saved API key ({}): {e}", path.display()), RED);

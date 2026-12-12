@@ -193,3 +193,26 @@ fn logout_says_so_when_the_saved_key_cannot_be_removed() {
     app.send("/quit\r");
     app.exited(0);
 }
+
+/// /logout drops the saved Anthropic key, but a cloud model never needed it:
+/// messages still go out instead of waiting for a key.
+#[test]
+fn logout_on_a_cloud_model_does_not_ask_for_a_key() {
+    let mut world = World::new("cloud-logout", &[("MOCK_ROUNDS", "0")]);
+    world.write("../bin/gcloud", "#!/bin/sh\necho ya29.from-gcloud\n");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(world.root.join("bin/gcloud"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    world.env = vec![
+        ("ANTHROPIC_VERTEX_BASE_URL".into(), format!("http://127.0.0.1:{}/v1", world.port)),
+        ("ANTHROPIC_VERTEX_PROJECT_ID".into(), "test-project".into()),
+    ];
+    let mut app = world.launch(&["-y", "-m", "vertex/claude-opus-5-5"], None);
+    app.expect("ask anything");
+    app.send("/logout\r");
+    app.expect("Removed the saved API key.");
+    app.turn("still here");
+    assert!(!app.all().contains("Paste your Anthropic API key"), "{}", app.all());
+    let heads = std::fs::read_to_string(world.root.join("mock.log.headers")).unwrap();
+    assert_eq!(heads.matches("Bearer ya29.from-gcloud").count(), 1, "{heads}");
+    app.exit();
+}
