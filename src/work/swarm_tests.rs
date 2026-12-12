@@ -408,5 +408,6 @@ fn a_worker_whose_bucket_keeps_failing_gives_up_after_a_lease() {
     let started = Instant::now();
     let figures = Worker::new(&swarm, Options { slots: 2, name: "w".into() }, &stop, runner).work();
     assert_eq!(figures["gave_up"], true, "{figures}");
-    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    // (Windows takes a couple of seconds to refuse each connection.)
+    assert!(started.elapsed() < Duration::from_secs(90), "{:?}", started.elapsed());
 }
