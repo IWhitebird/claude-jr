@@ -43,6 +43,21 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// `git diff -z --name-status` output as (status, path), with the path as it
+/// is (not quoted); for a rename or copy, the path it has now.
+fn name_status(listing: &str) -> Vec<(&str, &str)> {
+    let mut fields = listing.split('\0').filter(|f| !f.is_empty());
+    let mut entries = Vec::new();
+    while let Some(code) = fields.next() {
+        let Some(mut path) = fields.next() else { break };
+        if code.starts_with(['R', 'C']) {
+            path = fields.next().unwrap_or(path);
+        }
+        entries.push((code, path));
+    }
+    entries
+}
+
 impl Worktree {
     /// The worktree this process is working in, if it was started with one.
     pub fn current() -> Option<Worktree> {
@@ -108,25 +123,30 @@ impl Worktree {
     /// The files this worktree's commits changed, one per line with git's
     /// status letter in front ("M src/a.rs").
     pub fn changed(&self) -> String {
-        git(&self.repo, &["diff", "--name-status", &self.base, &self.branch]).unwrap_or_default().replace('\t', " ")
+        let listing = git(&self.repo, &["diff", "-z", "--name-status", &self.base, &self.branch]).unwrap_or_default();
+        name_status(&listing)
+            .iter()
+            .map(|(code, path)| format!("{code} {path}\n"))
+            .collect::<String>()
+            .trim_end()
+            .into()
     }
 
     /// The files the run has committed here itself, as (path, what happened
     /// to it): an agent that commits its own work leaves nothing "changed"
     /// behind for the run's report to find.
     pub fn committed(&self) -> Vec<(String, &'static str)> {
-        let listing = git(&self.path, &["diff", "--name-status", &self.base, "HEAD"]).unwrap_or_default();
-        let entry = |line: &str| {
-            let (code, path) = line.split_once('\t')?;
+        let listing = git(&self.path, &["diff", "-z", "--name-status", &self.base, "HEAD"]).unwrap_or_default();
+        let entry = |(code, path): (&str, &str)| {
             let what = match code.chars().next()? {
                 'A' => "new",
                 'D' => "deleted",
                 'R' => "renamed",
                 _ => "changed",
             };
-            Some((path.rsplit('\t').next()?.to_string(), what))
+            Some((path.to_string(), what))
         };
-        listing.lines().filter_map(entry).collect()
+        name_status(&listing).into_iter().filter_map(entry).collect()
     }
 
     /// Where the repository keeps its own data (`.git`), which a sandboxed
@@ -222,6 +242,43 @@ pub fn new_id() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn committed_names_with_accents_or_quotes_come_back_as_they_are() {
+        let dir = std::env::temp_dir().join(format!("cjr-test-quoted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| super::git(&dir, args).unwrap();
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@t"]);
+        run(&["config", "user.name", "t"]);
+        std::fs::write(dir.join("old.txt"), "the file that gets renamed\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "base"]);
+        let base = run(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("café.txt"), "a").unwrap();
+        std::fs::write(dir.join("say \"hi\".txt"), "x").unwrap();
+        run(&["mv", "old.txt", "naïve.txt"]);
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "work"]);
+        let branch = run(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        let w = super::Worktree { repo: dir.clone(), path: dir.clone(), branch, base };
+        let mut committed = w.committed();
+        committed.sort();
+        let changed = w.changed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            committed,
+            [
+                ("café.txt".to_string(), "new"),
+                ("naïve.txt".to_string(), "renamed"),
+                ("say \"hi\".txt".to_string(), "new")
+            ]
+        );
+        assert!(changed.lines().any(|l| l == "A café.txt"), "{changed}");
+        assert!(changed.lines().any(|l| l.starts_with('R') && l.ends_with(" naïve.txt")), "{changed}");
+        assert!(changed.lines().any(|l| l == "A say \"hi\".txt"), "{changed}");
+    }
+
     #[test]
     fn ids_made_together_differ() {
         let ids: Vec<String> = (0..8)
