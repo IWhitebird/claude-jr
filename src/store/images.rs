@@ -90,7 +90,10 @@ pub fn inline(data: &str) -> String {
     use base64::Engine;
     let stored = data.strip_prefix("@@claude-jr-image:").and_then(|d| d.strip_suffix("@@")).map(PathBuf::from);
     match stored.filter(|path| path.parent() == Some(store_dir().as_path())) {
-        Some(path) => base64::engine::general_purpose::STANDARD.encode(std::fs::read(path).unwrap_or_default()),
+        Some(path) => match std::fs::read(&path) {
+            Ok(bytes) => base64::engine::general_purpose::STANDARD.encode(bytes),
+            Err(_) => String::from_utf8_lossy(placeholder(&path)).into_owned(),
+        },
         None => data.to_string(),
     }
 }
@@ -186,6 +189,17 @@ pub struct Encoder {
 /// A 1x1 transparent PNG, sent if a stored image has gone missing.
 const MISSING: &[u8] = b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
+/// Base64 of a 1x1 image sent in place of a stored one that has gone missing,
+/// in the format its extension (and so the block's media_type) says.
+fn placeholder(path: &Path) -> &'static [u8] {
+    match media_type(path) {
+        Some("image/jpeg") => b"/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z",
+        Some("image/gif") => b"R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        Some("image/webp") => b"UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
+        _ => MISSING,
+    }
+}
+
 impl Encoder {
     pub fn open(path: &Path) -> Encoder {
         match (std::fs::File::open(path), std::fs::metadata(path)) {
@@ -193,7 +207,10 @@ impl Encoder {
                 let len = (m.len() as usize).div_ceil(3) * 4;
                 Encoder { file: Some(file), out: Vec::new(), pos: 0, len }
             }
-            _ => Encoder { file: None, out: MISSING.to_vec(), pos: 0, len: MISSING.len() },
+            _ => {
+                let missing = placeholder(path);
+                Encoder { file: None, out: missing.to_vec(), pos: 0, len: missing.len() }
+            }
         }
     }
 }
@@ -458,5 +475,27 @@ mod tests {
         let (text, declared) = encode_all(Path::new("/no/such/stored/image.png"));
         assert_eq!(text, std::str::from_utf8(MISSING).unwrap());
         assert_eq!(declared, MISSING.len());
+    }
+
+    #[test]
+    fn a_missing_stored_image_gets_a_placeholder_of_its_own_type() {
+        use base64::Engine;
+        crate::tools::test_home();
+        let decode = |s: &str| base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+        let magic: [(&str, &[u8]); 5] = [
+            ("png", b"\x89PNG"),
+            ("jpg", b"\xff\xd8\xff"),
+            ("JPEG", b"\xff\xd8\xff"),
+            ("gif", b"GIF89a"),
+            ("webp", b"RIFF"),
+        ];
+        for (ext, start) in magic {
+            let stored = store_dir().join(format!("gone-1.{ext}"));
+            let (text, declared) = encode_all(&stored);
+            assert_eq!(declared, text.len());
+            assert!(decode(&text).starts_with(start), "{ext}: the Anthropic placeholder matches the media type");
+            let inlined = inline(&format!("@@claude-jr-image:{}@@", stored.display()));
+            assert_eq!(inlined, text, "{ext}: the OpenAI path sends the same placeholder, not nothing");
+        }
     }
 }
