@@ -308,6 +308,11 @@ impl Tools {
     /// existing ancestor is resolved; a dangling link counts as leading to
     /// its target.
     fn escapes(&self, full: &Path) -> Option<PathBuf> {
+        self.escapes_within(full, 8)
+    }
+
+    /// `escapes`, following at most `hops` more dangling links.
+    fn escapes_within(&self, full: &Path, hops: u32) -> Option<PathBuf> {
         full.strip_prefix(&self.root).ok()?;
         let root = self.root.canonicalize().ok()?;
         let mut existing = full;
@@ -317,11 +322,17 @@ impl Tools {
                 break r;
             }
             // A dangling link (or a loop) exists but can't be resolved: writing
-            // through it would create its target, so never count it as inside.
+            // through it may create its target, so it is inside only if that
+            // target is (an unreadable link or a loop never is).
             if existing.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
                 let Ok(target) = existing.read_link() else { return Some(full.to_path_buf()) };
                 let target = normalize(&existing.parent()?.join(target));
-                return Some(rest.iter().rev().fold(target, |p, c| p.join(c)));
+                let target = rest.iter().rev().fold(target, |p, c| p.join(c));
+                let inside = target.strip_prefix(&self.root).or_else(|_| target.strip_prefix(&root));
+                return match inside {
+                    Ok(rel) if hops > 0 => self.escapes_within(&self.root.join(rel), hops - 1),
+                    _ => Some(target),
+                };
             }
             rest.push(existing.file_name()?);
             existing = existing.parent()?;
@@ -540,6 +551,14 @@ mod tests {
         assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "evil" }))));
         std::os::unix::fs::symlink(dir.join("loop"), dir.join("loop")).unwrap();
         assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "loop" }))));
+        // A dangling link to a target inside the project stays inside.
+        std::os::unix::fs::symlink(".env.local", dir.join(".env")).unwrap();
+        assert_eq!(t.subject("write", &json!({ "path": ".env" })), ".env");
+        std::os::unix::fs::symlink("build/out", dir.join("result")).unwrap();
+        assert_eq!(t.subject("write", &json!({ "path": "result" })), "result");
+        // ...and one chained through another dangling link to outside does not.
+        std::os::unix::fs::symlink("evil", dir.join("via")).unwrap();
+        assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "via" }))));
     }
 
     #[test]
