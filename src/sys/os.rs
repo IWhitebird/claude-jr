@@ -74,18 +74,23 @@ pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     Ok((info.volume as u64, (info.index_high as u64) << 32 | info.index_low as u64))
 }
 
-/// Gives `file`, a new copy meant to be renamed over the file `old` describes,
-/// that file's owner and group. False when the copy can't stand in for it:
+/// Gives `file`, a new copy meant to be renamed over the file `old` describes
+/// (at `old_path`), that file's owner and group. False when the copy can't stand in for it:
 /// other names link to the old file, or its owner can't be given away.
 #[cfg(unix)]
-pub fn take_place(file: &File, old: &std::fs::Metadata) -> bool {
+pub fn take_place(file: &File, old: &std::fs::Metadata, _old_path: &std::path::Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     old.nlink() <= 1 && std::os::unix::fs::fchown(file, Some(old.uid()), Some(old.gid())).is_ok()
 }
 
 #[cfg(windows)]
-pub fn take_place(_file: &File, _old: &std::fs::Metadata) -> bool {
-    true
+pub fn take_place(_file: &File, _old: &std::fs::Metadata, old_path: &std::path::Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    // std's Metadata has no stable link count here: ask the file itself.
+    let Ok(old) = File::open(old_path) else { return false };
+    let mut info = win::FileInfo::default();
+    // SAFETY: the handle is this open file's, and `info` is the struct the call fills in.
+    unsafe { win::GetFileInformationByHandle(old.as_raw_handle(), &mut info) != 0 && info.links <= 1 }
 }
 
 /// Takes `file` for this process until it is closed, if no one else has:

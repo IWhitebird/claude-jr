@@ -144,7 +144,7 @@ fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let Ok(mut f) = fs::File::create(&tmp) else { return fs::write(&path, bytes) };
     let old = fs::metadata(&path).ok();
-    if old.as_ref().is_some_and(|m| !crate::sys::os::take_place(&f, m)) {
+    if old.as_ref().is_some_and(|m| !crate::sys::os::take_place(&f, m, &path)) {
         drop(f);
         let _ = fs::remove_file(&tmp);
         return fs::write(&path, bytes);
@@ -376,19 +376,18 @@ mod tests {
         t.run("write", &json!({"path": "a.txt", "content": "new"}), &no).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn edits_keep_hard_links() {
-        use std::os::unix::fs::MetadataExt;
+        let id = |p: &std::path::Path| crate::sys::os::file_id(&std::fs::File::open(p).unwrap()).unwrap();
         let (t, dir) = test_tools("hard-link");
         let no = AtomicBool::new(false);
         std::fs::write(dir.join("a.txt"), "one\n").unwrap();
         std::fs::hard_link(dir.join("a.txt"), dir.join("b.txt")).unwrap();
-        let ino = std::fs::metadata(dir.join("a.txt")).unwrap().ino();
+        let before = id(&dir.join("a.txt"));
         let edit = json!({"path": "a.txt", "old_string": "one", "new_string": "two"});
         t.run("edit", &edit, &no).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "two\n");
-        assert_eq!(std::fs::metadata(dir.join("a.txt")).unwrap().ino(), ino);
+        assert_eq!(id(&dir.join("a.txt")), before);
     }
 
     #[test]
