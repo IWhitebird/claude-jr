@@ -162,6 +162,34 @@ fn a_merge_that_conflicts_is_undone_and_says_where() {
 }
 
 #[test]
+fn a_merge_the_user_has_in_progress_is_left_alone() {
+    let e = Env::new();
+    let git = repository(&e);
+    let id = task(&e, &["start", "-y", "add the demo file"]).out.trim().to_string();
+    ok(&task(&e, &["wait", &id]));
+    // The user starts a merge of their own that conflicts, and resolves it partly.
+    git(&["checkout", "-q", "-b", "side"]);
+    std::fs::write(e.proj.join("kept.txt"), "theirs\n").unwrap();
+    git(&["commit", "-q", "-am", "theirs"]);
+    git(&["checkout", "-q", "main"]);
+    std::fs::write(e.proj.join("kept.txt"), "ours\n").unwrap();
+    git(&["commit", "-q", "-am", "ours"]);
+    let merging = Command::new("git").args(["merge", "-q", "side"]).current_dir(&e.proj).output().unwrap();
+    assert!(!merging.status.success(), "the user's merge conflicts");
+    std::fs::write(e.proj.join("kept.txt"), "resolved\n").unwrap();
+    git(&["add", "kept.txt"]);
+
+    let o = task(&e, &["merge", &id]);
+    assert_eq!(o.code, 2);
+    assert!(o.err.contains("merge in progress"), "{}", o.err);
+    // The user's merge and their resolution are still there.
+    git(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+    assert_eq!(std::fs::read_to_string(e.proj.join("kept.txt")).unwrap(), "resolved\n");
+    assert_eq!(git(&["status", "--porcelain"]), "M  kept.txt");
+    ok(&task(&e, &["drop", &id]));
+}
+
+#[test]
 fn a_running_task_cannot_be_merged_and_its_log_can_be_followed() {
     let e = Env::with(&[("MOCK_CMD", "sleep 1.5"), ("MOCK_ROUNDS", "1")]);
     let _git = repository(&e);

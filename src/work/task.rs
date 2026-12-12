@@ -284,6 +284,9 @@ pub fn merge(id: &str) -> Result<String, String> {
     if task["result"]["worktree"]["uncommitted"] == true {
         return Err(format!("{branch} has changes that were never committed; look in {path}"));
     }
+    if git(&repo, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok() {
+        return Err(format!("{repo} has a merge in progress; finish or abort it first"));
+    }
     if let Err(e) = git(&repo, &["merge", "--no-edit", "-q", &branch]) {
         let conflicts = git(&repo, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
         let _ = git(&repo, &["merge", "--abort"]);
