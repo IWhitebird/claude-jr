@@ -39,9 +39,10 @@ fn path_in(cwd: &std::path::Path) -> PathBuf {
 }
 
 /// The memory folder's name for a project folder: readable, plus a hash of
-/// the whole path so that /a/my-app and /a/my_app get folders of their own.
+/// the whole path so that /a/my-app and /a/my_app get folders of their own
+/// (case-folded on Windows, so one folder opened as C:\App and c:\app shares).
 fn folder_name(cwd: &std::path::Path) -> String {
-    let hash = cwd.as_os_str().as_encoded_bytes().iter().fold(0xcbf29ce484222325u64, |h, &b| {
+    let hash = crate::sys::path_key(cwd).iter().fold(0xcbf29ce484222325u64, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x100000001b3) // FNV-1a
     });
     // Cut, so a deep path stays under the 255-byte limit on a file name.
