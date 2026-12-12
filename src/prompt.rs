@@ -134,7 +134,11 @@ fn remember_in(dir: &Path, note: &str) -> std::io::Result<PathBuf> {
 }
 
 fn git_status(cwd: &Path) -> Option<String> {
-    let out = Command::new("git").args(["status", "--short", "--branch"]).current_dir(cwd).output().ok()?;
+    let out = Command::new("git")
+        .args(["--no-optional-locks", "status", "--short", "--branch"])
+        .current_dir(cwd)
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -189,6 +193,33 @@ mod tests {
         assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [4, 2, 2], "{d}");
         assert!(parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())));
         assert!(parts[0] >= "2026");
+    }
+
+    #[test]
+    fn git_status_leaves_the_index_alone() {
+        // A background status must not take index.lock to refresh the index,
+        // or the user's own git command can fail at that moment.
+        let dir = crate::tools::test_dir("prompt-git-lock");
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .map(|o| o.status.success());
+            assert_eq!(ok.ok(), Some(true), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "one").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-qm", "c"]);
+        // Same content, new stat info: a plain status would write the index back.
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("a.txt"), "one").unwrap();
+        let before = std::fs::read(dir.join(".git/index")).unwrap();
+        assert!(git_status(&dir).is_some());
+        assert!(std::fs::read(dir.join(".git/index")).unwrap() == before, "git status rewrote the index");
     }
 
     #[test]
