@@ -231,3 +231,23 @@ fn an_mcp_server_answers_while_a_wait_is_under_way_and_keeps_to_its_owners_limit
         "{waited}"
     );
 }
+
+#[test]
+fn a_worker_killed_under_an_mcp_server_is_reported_as_died() {
+    let e = Env::with(&[("MOCK_CMD", "sleep 10"), ("MOCK_ROUNDS", "1")]);
+    let _git = repository(&e);
+    let mut mcp = McpClient::start(&e, &["-y"]);
+    let id = mcp.json("start_task", serde_json::json!({ "prompt": "slow work" }))["id"].as_str().unwrap().to_string();
+    let found = std::process::Command::new("find")
+        .arg(&e.data)
+        .args(["-path", &format!("*/tasks/{id}/task.json")])
+        .output()
+        .unwrap();
+    let path = String::from_utf8_lossy(&found.stdout).trim().to_string();
+    let task: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let pid = task["pid"].as_u64().unwrap().to_string();
+    // Killed outright, so it leaves no result: the server outlives it.
+    assert!(std::process::Command::new("kill").args(["-9", &pid]).status().unwrap().success());
+    let waited = mcp.json("wait_tasks", serde_json::json!({ "ids": [id], "timeout_seconds": 5 }));
+    assert_eq!(waited[0]["status"], "died", "{waited}");
+}

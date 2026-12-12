@@ -112,13 +112,19 @@ pub fn start(start: &Start) -> Result<String, String> {
     // on when the program that started it has gone.
     cmd.stdin(Stdio::null()).stdout(output.try_clone().map_err(|e| e.to_string())?).stderr(output);
     os::apart(&mut cmd, true);
-    let child = cmd.spawn().map_err(|e| format!("couldn't start the worker: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("couldn't start the worker: {e}"))?;
+    let pid = child.id();
+    // Reaped when it ends: a long-lived caller (fleet, the MCP server) would
+    // otherwise keep a dead worker as a zombie that still looks alive.
+    let _ = std::thread::Builder::new().stack_size(16 * 1024).spawn(move || {
+        let _ = child.wait();
+    });
     let task = json!({
         "id": id,
         "prompt": start.prompt,
         "cwd": cwd,
         "started_ms": now_ms(),
-        "pid": child.id(),
+        "pid": pid,
         "model": model,
         "group": start.group,
     });
