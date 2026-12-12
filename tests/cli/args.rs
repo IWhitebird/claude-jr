@@ -156,3 +156,19 @@ fn piped_input_goes_with_the_prompt() {
     assert_eq!(first_text(&["-p", "only this"], ""), "only this");
     assert_eq!(first_text(&["-p", "-y", "--output-format", "json"], "the pipe's prompt\n"), "the pipe's prompt\n");
 }
+
+/// A pipe that sends nothing for 2 seconds is gone on without, and the
+/// user is told so rather than left to think the model saw it.
+#[test]
+fn a_slow_pipe_is_said_to_be_left_out() {
+    let e = Env::with(&[("MOCK_ROUNDS", "0")]);
+    let mut child =
+        e.command(&["-p", "why"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let held = child.stdin.take();
+    let out = child.wait_with_output().unwrap();
+    drop(held);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(e.requests().last().unwrap()["messages"][0]["content"][0]["text"], "why");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("standard input"), "no word that the pipe was left out: {err}");
+}

@@ -159,7 +159,7 @@ const MAX_PIPED: usize = 4 * 1024 * 1024;
 /// `prompt`, after whatever is piped in (`cat error.log | claudejr -p "why"`).
 /// Something must start arriving within 2 seconds: a program that starts
 /// us with a pipe it never writes to or closes would otherwise keep us
-/// waiting for ever.
+/// waiting for ever. When nothing has come, it is left out and said so.
 fn with_piped(prompt: String) -> String {
     use std::io::{IsTerminal, Read};
     if std::io::stdin().is_terminal() {
@@ -181,6 +181,10 @@ fn with_piped(prompt: String) -> String {
     if std::thread::Builder::new().name("stdin".into()).spawn(reader).is_err()
         || rx.recv_timeout(std::time::Duration::from_secs(2)).is_err()
     {
+        eprintln!(
+            "claudejr: nothing came on standard input within 2 seconds, so it is left out; \
+             for slow output, save it to a file first and redirect that (claudejr -p ... < file)"
+        );
         return prompt;
     }
     let mut bytes = rx.recv().ok().flatten().unwrap_or_default();
