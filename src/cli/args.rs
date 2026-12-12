@@ -9,6 +9,7 @@ pub const USAGE: &str = "usage: claudejr [options] [-p PROMPT]
                        (cat err.log | claudejr -p \"why?\"), or is the prompt (cmd | claudejr -p)
       task ...         run tasks in the background: claudejr task --help
       fleet ...        run a list of tasks side by side: claudejr fleet --help
+      swarm ...        share tasks among workers on many machines through a bucket: claudejr swarm --help
       mcp ...          serve tasks to another agent over MCP: claudejr mcp --help
       install AGENT    set that up for claude-code, cursor or codex: claudejr install --help
   -c, --continue       continue the last conversation in this directory
@@ -65,6 +66,8 @@ pub enum Cli {
     Task(Vec<String>),
     /// `claudejr fleet ...`.
     Fleet(Vec<String>),
+    /// `claudejr swarm ...`.
+    Swarm(Vec<String>),
     /// `claudejr mcp ...`.
     Mcp(Vec<String>),
     /// `claudejr install ...` (true) or `claudejr uninstall ...`.
@@ -79,6 +82,9 @@ pub fn parse_args() -> Result<Cli, String> {
     }
     if it.peek().is_some_and(|a| a == "fleet") {
         return Ok(Cli::Fleet(it.skip(1).collect()));
+    }
+    if it.peek().is_some_and(|a| a == "swarm") {
+        return Ok(Cli::Swarm(it.skip(1).collect()));
     }
     if it.peek().is_some_and(|a| a == "mcp") {
         return Ok(Cli::Mcp(it.skip(1).collect()));

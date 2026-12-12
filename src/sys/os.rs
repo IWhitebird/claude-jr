@@ -200,6 +200,19 @@ pub fn kill_tree(pid: u32) {
     }
 }
 
+/// This machine's name, for telling workers apart ("host" if it can't be found).
+pub fn host_name() -> String {
+    #[cfg(unix)]
+    let found = std::env::var("HOSTNAME").ok().or_else(|| {
+        ["/proc/sys/kernel/hostname", "/etc/hostname"].iter().find_map(|p| std::fs::read_to_string(p).ok()).or_else(
+            || Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()),
+        )
+    });
+    #[cfg(windows)]
+    let found = std::env::var("COMPUTERNAME").ok();
+    found.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "host".into())
+}
+
 /// Sends a signal to process `pid`, or, when `pid` is negative, to the whole
 /// group that process -`pid` leads. Never to 0 or -1: those mean "my own
 /// group" and "every process I may signal".

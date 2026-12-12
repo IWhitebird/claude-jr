@@ -6,6 +6,7 @@ against the fake API in `mock.py`.
 | Script | What it does | Run it |
 |---|---|---|
 | `mock.py` | The fake API: Anthropic's Messages format and Chat Completions, strict about what it accepts, able to fail on request | `python3 bench/mock.py 0` |
+| `s3mock.py` | A fake S3 for the swarm's test: conditional PUTs, GET, ListObjectsV2 with continuation tokens | `python3 bench/s3mock.py 0` |
 | `compare.py` | Size, start-up, memory and CPU against Claude Code, pi and Codex | `python3 bench/compare.py` |
 | `density.py` | How much memory N agents working at once hold | `python3 bench/density.py target/release/claudejr 1000` |
 | `mem.sh` | Peak memory over a long session | `bench/mem.sh` |

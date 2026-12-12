@@ -15,7 +15,7 @@
 //   models.rs     prices, context sizes, what each Claude model supports
 
 mod anthropic;
-mod bedrock;
+pub mod bedrock;
 mod body;
 pub mod cloud;
 #[cfg(test)]

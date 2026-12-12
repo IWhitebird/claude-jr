@@ -7,6 +7,7 @@
 //   update.rs    --update
 //   task.rs      claudejr task ...
 //   fleet.rs     claudejr fleet ...
+//   swarm.rs     claudejr swarm ...: workers on many machines sharing a bucket
 //   mcp.rs       claudejr mcp: tasks served to another agent
 //   install.rs   claudejr install / uninstall: setting that up for an agent
 
@@ -17,5 +18,6 @@ pub mod mcp;
 pub mod print;
 pub mod sessions;
 pub mod start;
+pub mod swarm;
 pub mod task;
 pub mod update;

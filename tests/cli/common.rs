@@ -14,7 +14,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 pub static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-pub struct Mock(Child);
+pub struct Mock(pub Child);
 
 impl Drop for Mock {
     fn drop(&mut self) {

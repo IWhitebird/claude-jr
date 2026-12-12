@@ -87,6 +87,15 @@ fn run() -> Result<ExitCode, String> {
             })?;
             return Ok(ExitCode::SUCCESS);
         }
+        Cli::Swarm(args) if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") => {
+            say(cli::swarm::USAGE)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Cli::Swarm(args) => {
+            let (text, ok) = cli::swarm::run(&args)?;
+            say(text)?;
+            return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
         Cli::Mcp(args) if args.iter().any(|a| a == "--help" || a == "-h") => {
             say(cli::mcp::USAGE)?;
             return Ok(ExitCode::SUCCESS);

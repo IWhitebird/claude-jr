@@ -412,6 +412,27 @@ claudejr fleet -y --max 4 --budget 5 "fix lint in api" "fix lint in ui"
 claudejr fleet -y --merge --file tasks.txt     # one task per line
 ```
 
+**A swarm.** Workers on any number of machines sharing one job, with no
+coordinator: only a storage bucket (S3, or anything that speaks it). A worker
+takes a task nobody holds, runs it as `claudejr -p` in a fresh folder holding
+the task's files, uploads what it made, and writes the result back. A worker
+that dies stops renewing its hold, and after a minute another takes the task
+over. Each task is run once and has one result.
+
+```sh
+export CLAUDE_JR_SWARM_S3=https://s3.us-east-1.amazonaws.com CLAUDE_JR_SWARM_BUCKET=my-bucket
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...   # AWS_REGION: us-east-1
+claudejr swarm seed night tasks.jsonl --budget 20    # one task per line, as JSON
+claudejr swarm work night -y --slots 4               # on each machine; leaves when all are done
+claudejr swarm status night                          # counts, the bill, each worker's heartbeat
+```
+
+A task is `{"id": "...", "prompt": "...", "files": {"path": "text"}, "model":
+"...", "max_cost": 0.25}`; only `id` and `prompt` are needed. Results are
+under `jobs/<job>/results/` in the bucket, what each run made under
+`jobs/<job>/files/<id>/`. Once the budget is spent no worker takes a new task.
+`CLAUDE_JR_SWARM_LEASE` changes how long a hold lasts unrenewed (60 seconds).
+
 **Subagents in worktrees.** Inside a session the agent can do the same with
 its own subagents: one can be given its own copy of the repository, its work
 is committed when it finishes, and the main agent merges the branch. A

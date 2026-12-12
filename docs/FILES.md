@@ -24,6 +24,7 @@ src/
     update.rs        --update
     task.rs          claudejr task ...
     fleet.rs         claudejr fleet ...
+    swarm.rs         claudejr swarm ...: workers on many machines sharing a bucket
     mcp.rs           claudejr mcp: tasks served to another agent
     install.rs       claudejr install / uninstall
   ui/                the interactive terminal
@@ -61,7 +62,7 @@ src/
     openai.rs        the Chat Completions format, translated both ways
     provider.rs      which provider a model id names
     cloud.rs         Claude through Amazon Bedrock or Google Vertex AI
-    bedrock.rs       Bedrock's address, login and request signing
+    bedrock.rs       Bedrock's address, login and request signing (S3's too)
     vertex.rs        Vertex's address and access token
     models.rs        prices, context sizes, what each Claude model supports
   work/              running many
@@ -69,6 +70,10 @@ src/
     budget.rs        a group's shared budget
     worktree.rs      a git worktree and branch for a run
     log.rs           the run log: every step as a JSON line
+    swarm.rs         a swarm: claims, renewals, take-overs, the bill, the worker loop
+    swarm_run.rs     one task of a swarm run: its folder, the child run, uploads, the result
+    swarm_tests.rs   the swarm against a fake S3 of its own
+    bucket.rs        the swarm's storage: a small S3 client (SigV4, conditional writes, listing)
   store/             what is kept on disk
     session.rs       conversations as JSONL, read back in place
     order.rs         keeps a conversation read back from a damaged file one the API accepts
@@ -97,4 +102,4 @@ scripts/demo.py      records the session shown in the README and on the site (as
 ```
 
 Files stay under about 500 lines of code. Where a file's tests are longer
-than the code, they sit beside it (`api/tests.rs`, `agent/tests.rs`).
+than the code, they sit beside it (`api/tests.rs`, `agent/tests.rs`, `work/swarm_tests.rs`).

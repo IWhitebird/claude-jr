@@ -7,7 +7,8 @@
 //   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
 //
 // With access keys every request is signed (AWS Signature Version 4): the
-// signature covers the address, the time and a hash of the body.
+// signature covers the method, the address, the time and a hash of the body.
+// The same signing serves S3 for the swarm's bucket (work/bucket.rs).
 
 use super::cloud::{Env, set};
 use anyhow::{Result, bail};
@@ -22,7 +23,7 @@ pub(super) enum Login {
     Keys(Keys),
 }
 
-pub(super) struct Keys {
+pub struct Keys {
     pub id: String,
     pub secret: String,
     pub session: Option<String>,
@@ -71,7 +72,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The SHA-256 of everything `body` holds, read through once.
-pub(super) fn hash(mut body: impl std::io::Read) -> std::io::Result<String> {
+pub fn hash(mut body: impl std::io::Read) -> std::io::Result<String> {
     let mut sum = digest::Context::new(&digest::SHA256);
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -97,26 +98,50 @@ fn timestamp(now: SystemTime) -> String {
 impl Keys {
     /// The headers that sign a POST of a body with this hash to `url`.
     pub(super) fn sign(&self, url: &str, body_hash: &str, now: SystemTime) -> Vec<(&'static str, String)> {
-        self.sign_as(SERVICE, url, body_hash, now)
+        self.sign_as(SERVICE, "POST", url, body_hash, now)
     }
 
-    fn sign_as(&self, service: &str, url: &str, body_hash: &str, now: SystemTime) -> Vec<(&'static str, String)> {
+    /// The headers that sign a request to `url` for an AWS `service`. The
+    /// path and query must be percent-encoded already, as they are sent. S3
+    /// also wants the body's hash sent, and signed, as a header of its own.
+    pub fn sign_as(
+        &self,
+        service: &str,
+        method: &str,
+        url: &str,
+        body_hash: &str,
+        now: SystemTime,
+    ) -> Vec<(&'static str, String)> {
         let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-        let (host, path) = match rest.find('/') {
+        let (host, target) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
         };
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        // The query's pairs in order of name, each written name=value.
+        let mut pairs: Vec<(&str, &str)> =
+            query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect();
+        pairs.sort();
+        let query = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
         let time = timestamp(now);
         let date = &time[..8];
+        let s3 = service == "s3";
 
-        // What is signed: the method, the path, no query, these headers, the body's hash.
-        let mut headers = format!("host:{host}\nx-amz-date:{time}\n");
-        let mut names = "host;x-amz-date".to_string();
+        // What is signed: the method, the path, the query, these headers (in
+        // order of name), the body's hash.
+        let mut headers = format!("host:{host}\n");
+        let mut names = "host".to_string();
+        if s3 {
+            headers.push_str(&format!("x-amz-content-sha256:{body_hash}\n"));
+            names.push_str(";x-amz-content-sha256");
+        }
+        headers.push_str(&format!("x-amz-date:{time}\n"));
+        names.push_str(";x-amz-date");
         if let Some(session) = &self.session {
             headers.push_str(&format!("x-amz-security-token:{session}\n"));
             names.push_str(";x-amz-security-token");
         }
-        let request = format!("POST\n{path}\n\n{headers}\n{names}\n{body_hash}");
+        let request = format!("{method}\n{path}\n{query}\n{headers}\n{names}\n{body_hash}");
         let scope = format!("{date}/{}/{service}/aws4_request", self.region);
         let to_sign = format!(
             "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
@@ -141,6 +166,9 @@ impl Keys {
         ];
         if let Some(session) = &self.session {
             out.push(("x-amz-security-token", session.clone()));
+        }
+        if s3 {
+            out.push(("x-amz-content-sha256", body_hash.to_string()));
         }
         out
     }
@@ -179,7 +207,7 @@ mod tests {
     // POST to example.amazonaws.com, signed for the service named "service".
     #[test]
     fn the_signature_matches_awss_published_example() {
-        let signed = example(None).sign_as("service", "https://example.amazonaws.com/", EMPTY, then());
+        let signed = example(None).sign_as("service", "POST", "https://example.amazonaws.com/", EMPTY, then());
         assert_eq!(signed[0], ("x-amz-date", "20150830T123600Z".to_string()));
         assert_eq!(
             signed[1].1,
@@ -188,6 +216,33 @@ mod tests {
              Signature=5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b"
         );
         assert_eq!(signed.len(), 2);
+    }
+
+    // S3's own worked example: listing a bucket (GET /?max-keys=2&prefix=J),
+    // with the body's hash sent and signed as a header.
+    #[test]
+    fn an_s3_request_matches_s3s_published_example() {
+        let keys = Keys {
+            id: "AKIAIOSFODNN7EXAMPLE".into(),
+            secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into(),
+            session: None,
+            region: "us-east-1".into(),
+        };
+        let at = UNIX_EPOCH + Duration::from_secs(1_369_353_600);
+        // The query's order as written doesn't matter: it is signed sorted.
+        for url in [
+            "https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J",
+            "https://examplebucket.s3.amazonaws.com/?prefix=J&max-keys=2",
+        ] {
+            let signed = keys.sign_as("s3", "GET", url, EMPTY, at);
+            assert_eq!(
+                signed[1].1,
+                "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, \
+                 SignedHeaders=host;x-amz-content-sha256;x-amz-date, \
+                 Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+            );
+            assert_eq!(signed[2], ("x-amz-content-sha256", EMPTY.to_string()));
+        }
     }
 
     #[test]

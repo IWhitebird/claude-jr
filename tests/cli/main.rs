@@ -21,6 +21,7 @@ mod providers;
 mod sandbox;
 mod sessions;
 mod subagents;
+mod swarm;
 mod tasks;
 mod trust;
 mod update;
