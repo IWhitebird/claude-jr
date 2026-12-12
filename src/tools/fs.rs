@@ -116,7 +116,15 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 /// though the file can, a file mounted alone into a container), the file is
 /// written in place, as it always was.
 fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = match fs::canonicalize(path) {
+        Ok(p) => p,
+        // A dangling link: there's no original to keep whole, and writing
+        // through the link creates its target.
+        Err(_) if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) => {
+            return fs::write(path, bytes);
+        }
+        Err(_) => path.to_path_buf(),
+    };
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.claude-jr-tmp"));
     let Ok(mut f) = fs::File::create(&tmp) else { return fs::write(&path, bytes) };
@@ -597,6 +605,19 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("a.sh")).unwrap(), "newer");
         assert!(fs::symlink_metadata(dir.join("a.sh")).unwrap().file_type().is_symlink());
         assert_eq!(fs::metadata(dir.join("real.sh")).unwrap().permissions().mode() & 0o777, 0o750);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no temp file left behind");
+    }
+
+    /// Writing through a link whose target doesn't exist yet creates the
+    /// target and keeps the link.
+    #[test]
+    #[cfg(unix)]
+    fn writing_through_a_dangling_link_creates_its_target() {
+        let (t, dir) = test_tools("fs-dangling");
+        std::os::unix::fs::symlink("config.local.toml", dir.join("config.toml")).unwrap();
+        run(&t, "write", json!({"path": "config.toml", "content": "x = 1"})).unwrap();
+        assert!(fs::symlink_metadata(dir.join("config.toml")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(dir.join("config.local.toml")).unwrap(), "x = 1");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no temp file left behind");
     }
 }
