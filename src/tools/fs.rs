@@ -127,6 +127,12 @@ fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     };
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.claude-jr-tmp"));
+    // The rename needs only the folder to be writable: a read-only file must
+    // refuse, as writing it in place would.
+    match fs::OpenOptions::new().write(true).open(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let Ok(mut f) = fs::File::create(&tmp) else { return fs::write(&path, bytes) };
     let written = (|| {
         std::io::Write::write_all(&mut f, bytes)?;
@@ -584,6 +590,26 @@ mod tests {
             assert!(fs::read_dir(&locked).unwrap().count() == 1, "nothing is left beside it");
         }
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A file made read-only stays unchanged, though its folder can be written to.
+    #[test]
+    #[cfg(unix)]
+    fn a_read_only_file_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, dir) = test_tools("fs-readonly-file");
+        let f = dir.join("gen.rs");
+        fs::write(&f, "old").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o444)).unwrap();
+        // (Root can write anything: nothing to show then.)
+        if fs::OpenOptions::new().write(true).open(&f).is_err() {
+            assert!(run(&t, "edit", json!({"path": "gen.rs", "old_string": "old", "new_string": "new"})).is_err());
+            run(&t, "read", json!({"path": "gen.rs"})).unwrap();
+            let err = run(&t, "write", json!({"path": "gen.rs", "content": "new"})).unwrap_err();
+            assert!(!err.contains("Read it"), "{err}");
+            assert_eq!(fs::read_to_string(&f).unwrap(), "old");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left behind");
+        }
     }
 
     #[test]
