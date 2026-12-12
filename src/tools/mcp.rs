@@ -222,6 +222,9 @@ impl Local {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // In a group (a job on Windows) of its own, so stopping it also stops
+        // the real server behind a wrapper such as npx or cmd /C.
+        crate::sys::os::apart(&mut cmd, false);
         let conn = Conn::spawn(cmd).map_err(|e| format!("can't run {command}: {e}"))?;
 
         let init = json!({
@@ -325,11 +328,14 @@ struct Conn {
     next: AtomicU64,
     child: Mutex<Child>,
     pid: u32,
+    /// Set by the first stop: after that the pid may belong to someone else.
+    stopped: AtomicBool,
 }
 
 impl Conn {
     fn spawn(mut cmd: Command) -> std::io::Result<Conn> {
         let mut child = cmd.spawn()?;
+        crate::sys::os::hold(&child);
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stdin = Arc::new(Mutex::new(stdin));
@@ -390,7 +396,15 @@ impl Conn {
             }
         });
         let pid = child.id();
-        Ok(Conn { stdin, pending, gone, next: AtomicU64::new(1), child: Mutex::new(child), pid })
+        Ok(Conn {
+            stdin,
+            pending,
+            gone,
+            next: AtomicU64::new(1),
+            child: Mutex::new(child),
+            pid,
+            stopped: AtomicBool::new(false),
+        })
     }
 
     fn send(&self, msg: &Value) -> Result<(), String> {
@@ -441,6 +455,9 @@ impl Conn {
 impl Conn {
     fn stop(&self) {
         let mut child = self.child.lock().unwrap();
+        if !self.stopped.swap(true, Ordering::Relaxed) {
+            crate::sys::os::kill_tree(self.pid);
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -644,6 +661,38 @@ done"#;
         assert_eq!(errors.len(), 1);
         assert!(errors[0].starts_with("MCP server quits: "), "{errors:?}");
         assert!(errors[0].contains("the server exited") || errors[0].contains("stopped reading"), "{errors:?}");
+    }
+
+    /// A server behind a wrapper (as with npx) that fails to start is
+    /// stopped as a whole, not only the wrapper.
+    #[cfg(unix)]
+    #[test]
+    fn a_wrapped_server_that_fails_to_start_is_stopped_with_its_wrapper() {
+        let dir = crate::tools::test_dir("mcp_wrapped_fail");
+        let pid_file = dir.join("pid");
+        let inner = format!(
+            r#"echo $$ > '{}'; IFS= read -r line; printf '{{"jsonrpc":"2.0","id":1,"error":{{"code":1,"message":"bad version"}}}}\n'; while read -r l; do :; done"#,
+            pid_file.display()
+        );
+        // `; true` keeps the outer bash as a wrapper instead of exec'ing the server.
+        let wrapper = format!("{} -c \"$0\"; true", bash());
+        let (_, errors) = start_one("wrapped", local(&bash(), &["-c", &wrapper, &inner]));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("bad version"), "{errors:?}");
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+        };
+        let start = Instant::now();
+        while alive() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let left = alive();
+        if left {
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+        }
+        assert!(!left, "the server behind the wrapper is still running");
     }
 
     #[test]
