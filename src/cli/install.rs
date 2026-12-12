@@ -333,7 +333,11 @@ pub fn run(args: &[String], install: bool) -> Result<String, String> {
         }
         Agent::Codex => {
             let config = base.join(".codex/config.toml");
-            let old = std::fs::read_to_string(&config).unwrap_or_default();
+            let old = match std::fs::read_to_string(&config) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(format!("{}: {e}", config.display())),
+            };
             let table = format!(
                 "[mcp_servers.{NAME}]\ncommand = {}\nargs = {}",
                 json!(command()),

@@ -72,6 +72,22 @@ fn installing_for_claude_code_writes_a_server_entry_and_a_skill_and_can_be_undon
 }
 
 #[test]
+fn an_unreadable_codex_config_is_reported_and_left_alone() {
+    let e = Env::new();
+    let codex = e.home.join(".codex/config.toml");
+    std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    // A Latin-1 byte in a comment: not UTF-8, so it can't be read as text.
+    let bytes = b"# caf\xe9\nmodel = \"o\"\n\n[mcp_servers.docs]\ncommand = \"d\"\n";
+    std::fs::write(&codex, bytes).unwrap();
+    for args in [&["install", "codex", "-y"][..], &["uninstall", "codex"][..]] {
+        let o = e.run(args);
+        assert_eq!(o.code, 2, "{args:?}: {}", o.out);
+        assert!(o.err.contains("config.toml"), "{args:?}: {}", o.err);
+        assert_eq!(std::fs::read(&codex).unwrap(), bytes, "{args:?}");
+    }
+}
+
+#[test]
 fn installing_for_cursor_codex_and_user_wide() {
     let e = Env::new();
     ok(&e.run(&["install", "cursor", "-y"]));
