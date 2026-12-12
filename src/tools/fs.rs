@@ -200,7 +200,7 @@ pub fn read(t: &Tools, input: &Value) -> Output {
         return super::image_output(&path);
     }
     let offset = input["offset"].as_u64().unwrap_or(1).max(1) as usize;
-    let limit = input["limit"].as_u64().map_or(MAX_LINES, |n| n as usize).min(MAX_LINES);
+    let limit = input["limit"].as_u64().map_or(MAX_LINES, |n| n as usize).clamp(1, MAX_LINES);
     let file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut r = BufReader::new(file);
 
@@ -409,6 +409,9 @@ mod tests {
                 .unwrap()
                 .starts_with("     1\tline 1\n")
         );
+        // Limit 0 counts as 1, not as an offset past the end.
+        let out = run(&t, "read", json!({"path": "ten.txt", "limit": 0})).unwrap();
+        assert_eq!(out, "     1\tline 1\n\n(file continues after line 1; use offset to read more)");
     }
 
     #[test]
