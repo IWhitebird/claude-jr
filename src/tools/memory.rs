@@ -102,7 +102,8 @@ pub fn update(input: &Value) -> Output {
         _ => return Err("action must be add or remove".into()),
     };
 
-    if out.len() > MAX_BYTES {
+    // Only growth is refused: a remove from a file over the limit must still work.
+    if out.len() > MAX_BYTES && input["action"] == "add" {
         return Err("memory is full (8 KB). Remove outdated notes first.".into());
     }
     if let Some(dir) = file.parent() {
@@ -178,5 +179,13 @@ mod tests {
         update(&json!({"action": "remove", "note": "old note"})).unwrap();
         let want = "# Notes\n* starred\n-tight\n- tailwind for styles\n  continued\n- runs on musl\n";
         assert_eq!(load().unwrap(), want);
+
+        // A file over the limit (edited by hand) can still be shrunk.
+        let big: String = (0..400).map(|i| format!("- hand note number {i:04}\n")).collect();
+        assert!(big.len() > MAX_BYTES + 100);
+        std::fs::write(path(), &big).unwrap();
+        assert!(add("one more").unwrap_err().contains("memory is full"));
+        assert_eq!(update(&json!({"action": "remove", "note": "number 0007"})).unwrap(), "Saved. 399 notes in memory.");
+        assert!(!load().unwrap().contains("number 0007"));
     }
 }
