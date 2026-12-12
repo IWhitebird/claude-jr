@@ -223,6 +223,30 @@ fn the_key_prompt_never_stashes_the_key() {
 }
 
 #[test]
+fn up_and_down_do_not_browse_history_in_the_key_prompt() {
+    let world = World::new("keyhist", &[("MOCK_ROUNDS", "0")]);
+    let credentials = world.config_dir().join("credentials");
+    let mut app = world.launch(&[], None);
+    app.expect("Paste your Anthropic API key");
+    app.send(ESC);
+    app.expect("No key set. Type /login when you're ready.");
+    app.send("/login\r"); // goes into history
+    app.expect("Paste your Anthropic API key");
+    app.send("\x1b[200~sk-ant-secret-77\x1b[201~");
+    app.expect("••••••••••••••••");
+    app.send(UP); // must not swap the key for a history entry
+    app.send(DOWN);
+    app.send(UP);
+    app.send("\r");
+    app.expect("Saved your API key to");
+    app.send("!echo after\r");
+    app.expect("⎿ after");
+    assert_eq!(std::fs::read_to_string(&credentials).unwrap(), "sk-ant-secret-77");
+    assert!(!app.all().contains("sk-ant-secret-77"), "the key is never drawn:\n{}", app.all());
+    app.exit();
+}
+
+#[test]
 fn a_stash_stays_out_of_the_key_prompt() {
     let world = World::new("keydraft", &[("MOCK_ROUNDS", "0")]);
     let credentials = world.config_dir().join("credentials");

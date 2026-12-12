@@ -103,6 +103,8 @@ impl App {
                 }
                 // The stash is shown in clear later: the key never goes there.
                 KeyCode::Char('s') if ctrl => return,
+                // Nor into history browsing, which would bring it back in clear.
+                KeyCode::Up | KeyCode::Down => return,
                 _ => {}
             },
             None => {}
