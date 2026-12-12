@@ -18,12 +18,18 @@ pub(super) fn armed(since: Instant, now: Instant) -> bool {
     now.duration_since(since) >= APPROVE_GUARD
 }
 
+/// Whether a key counts as a ctrl shortcut. Windows reports AltGr (how
+/// @ { [ ] } \ | are typed on many layouts) as ctrl+alt: that is text.
+fn ctrl_held(m: KeyModifiers, windows: bool) -> bool {
+    m.contains(KeyModifiers::CONTROL) && !(windows && m.contains(KeyModifiers::ALT))
+}
+
 impl App {
     pub(super) fn on_key(&mut self, k: KeyEvent) {
         if k.kind == KeyEventKind::Release {
             return;
         }
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = ctrl_held(k.modifiers, cfg!(windows));
         match self.prompts.front() {
             Some(Prompt::Approve { .. }) => return self.on_approve_key(k),
             Some(Prompt::Question { .. }) => {
@@ -196,7 +202,7 @@ impl App {
     }
 
     pub(super) fn on_approve_key(&mut self, k: KeyEvent) {
-        let ctrl_c = k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl_c = k.code == KeyCode::Char('c') && ctrl_held(k.modifiers, cfg!(windows));
         let always = matches!(k.code, KeyCode::Esc | KeyCode::BackTab) || ctrl_c;
         if !always && !armed(self.prompt_since, Instant::now()) {
             return;
@@ -205,7 +211,7 @@ impl App {
             KeyCode::Char('y' | 'Y' | '1') => Answer::Yes,
             KeyCode::Char('a' | 'A' | '2') => Answer::Always,
             KeyCode::Char('n' | 'N' | '3') | KeyCode::Esc => Answer::No,
-            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('c') if ctrl_c => {
                 self.cancel();
                 Answer::No
             }
@@ -367,5 +373,18 @@ mod tests {
         assert!(!armed(t, at(399)));
         assert!(armed(t, at(400)));
         assert!(armed(t, at(2000)));
+    }
+
+    #[test]
+    fn altgr_on_windows_is_text_not_ctrl() {
+        // Windows reports AltGr+Q ('@' on a German layout) as ctrl+alt.
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert!(!ctrl_held(altgr, true));
+        assert!(!ctrl_held(altgr | KeyModifiers::SHIFT, true));
+        assert!(ctrl_held(KeyModifiers::CONTROL, true));
+        assert!(ctrl_held(KeyModifiers::CONTROL | KeyModifiers::SHIFT, true));
+        // Elsewhere the terminal sends the composed character with no modifiers.
+        assert!(ctrl_held(altgr, false));
+        assert!(!ctrl_held(KeyModifiers::NONE, false));
     }
 }
