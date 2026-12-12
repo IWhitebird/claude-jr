@@ -181,9 +181,14 @@ impl App {
                 let _ = self.agent.commands.send(Command::Rewind(None));
             }
             "logout" => {
-                let _ = crate::store::config::delete_api_key();
+                let deleted = crate::store::config::delete_api_key();
                 let _ = self.agent.commands.send(Command::SetKey(String::new()));
                 self.has_key = false;
+                if let Err(e) = deleted {
+                    let path = crate::store::config::config_dir().join("credentials");
+                    self.note(&format!("Could not remove the saved API key ({}): {e}", path.display()), RED);
+                    return;
+                }
                 let env = if std::env::var_os("ANTHROPIC_API_KEY").is_some() {
                     " ANTHROPIC_API_KEY is still set in your environment and will be used next time."
                 } else {

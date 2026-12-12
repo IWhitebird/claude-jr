@@ -178,3 +178,18 @@ fn update_checks_in_the_background() {
     app.send(CTRL_D);
     app.exited(0);
 }
+
+#[test]
+fn logout_says_so_when_the_saved_key_cannot_be_removed() {
+    let world = World::new("logout-fails", &[("MOCK_ROUNDS", "0")]);
+    // A folder where the credentials file goes can't be removed as a file.
+    let credentials = world.config_dir().join("credentials");
+    std::fs::create_dir_all(credentials.join("held")).unwrap();
+    let mut app = world.start(&["-y"]);
+    app.send("/logout\r");
+    app.expect("Could not remove the saved API key");
+    assert!(!app.all().contains("Removed the saved API key."));
+    assert!(credentials.exists());
+    app.send("/quit\r");
+    app.exited(0);
+}
