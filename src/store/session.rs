@@ -346,7 +346,14 @@ impl Session {
         if self.file.is_none() {
             self.file = self.open(system).ok().map(|(file, _)| file);
         }
-        self.file.as_ref().is_some_and(|f| (&**f).write_all(bytes).is_ok())
+        let Some(f) = self.file.as_deref() else { return false };
+        let Ok(before) = f.metadata().map(|m| m.len()) else { return false };
+        // Half a line taken back off, as in line().
+        let wrote = (&*f).write_all(bytes).is_ok();
+        if !wrote {
+            let _ = f.set_len(before);
+        }
+        wrote
     }
 
     /// The session's file, ready to be added to, and whether it is ours:
@@ -783,6 +790,52 @@ mod tests {
         let prompts: Vec<String> = back.messages.iter().filter_map(Msg::prompt).collect();
         assert_eq!(prompts, ["a", "new"]);
         assert_eq!(back.messages.len(), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A /rename whose line is only partly written (the file hits its size
+    /// limit halfway): the part is taken back off, so the next message isn't
+    /// glued onto it and lost. Runs in a child with `ulimit -f` and SIGXFSZ
+    /// ignored, where a write past the limit is short and then fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_meta_line_cut_off_by_a_full_disk_is_taken_back() {
+        if std::env::var_os("CJR_FSIZE_CHILD").is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let out = std::process::Command::new("sh")
+                .args(["-c", "trap '' XFSZ; ulimit -f 4 && exec \"$0\" --exact \"$1\" --test-threads=1"])
+                .arg(exe)
+                .arg("store::session::tests::a_meta_line_cut_off_by_a_full_disk_is_taken_back")
+                .env("CJR_FSIZE_CHILD", "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("1 passed"),
+                "{text}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let limits = fs::read_to_string("/proc/self/limits").unwrap();
+        let limit: u64 = limits.lines().find(|l| l.starts_with("Max file size")).unwrap()[26..]
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let dir = crate::tools::test_dir("session-fsize");
+        let path = dir.join("fsize.jsonl");
+        let mut s = Session { path: path.clone(), file: None, saved: 0, name: None, failing: false, cut: None };
+        let mut messages = vec![
+            Msg::new("user", json!([{ "type": "text", "text": "hello" }])),
+            Msg::new("assistant", json!([{ "type": "text", "text": "hi" }])),
+        ];
+        assert_eq!(s.save("SYSTEM", &mut messages), None);
+        let before = fs::metadata(&path).unwrap().len();
+        s.rename("SYSTEM", &"n".repeat((limit - before) as usize));
+        assert_eq!(s.name, None, "the rename failed");
+        assert_eq!(fs::metadata(&path).unwrap().len(), before, "nothing of it is left in the file");
         let _ = fs::remove_dir_all(&dir);
     }
 
