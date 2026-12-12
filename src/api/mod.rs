@@ -404,11 +404,13 @@ impl Client {
                 Ok(r) => r,
                 // The request went out and no reply began in time: it may have
                 // been worked on (and billed), so this counts as an attempt.
-                Err(ureq::Error::Timeout(_)) if attempt < MAX_ATTEMPTS => {
+                // (Not so when finding or connecting to the server timed out:
+                // nothing was sent, and that is the network being down, below.)
+                Err(ureq::Error::Timeout(t)) if !unsent(t) && attempt < MAX_ATTEMPTS => {
                     wait(backoff(attempt, None), cancel)?;
                     continue;
                 }
-                Err(e @ ureq::Error::Timeout(_)) => return Err(e.into()),
+                Err(e @ ureq::Error::Timeout(t)) if !unsent(t) => return Err(e.into()),
                 // An address that can't be one won't get better by waiting.
                 Err(e @ (ureq::Error::BadUri(_) | ureq::Error::Http(_))) => {
                     let fix = match (&target.provider, target.cloud) {
@@ -492,6 +494,12 @@ impl Client {
             bail!("API error {status}: {}", error_message(&text));
         }
     }
+}
+
+/// A timeout from before the request could be sent: the server's name or a
+/// connection to it wasn't had in time.
+fn unsent(t: ureq::Timeout) -> bool {
+    matches!(t, ureq::Timeout::Resolve | ureq::Timeout::Connect)
 }
 
 fn agent(read: Duration) -> ureq::Agent {

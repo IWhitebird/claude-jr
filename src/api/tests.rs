@@ -285,6 +285,42 @@ fn a_network_outage_is_waited_out() {
     assert!(err.to_string().starts_with("can't reach the API after"), "{err}");
 }
 
+/// A network that drops packets makes connecting (or resolving) time out:
+/// nothing was sent, so that is waited out like any outage, for as long as
+/// the offline patience says, not given up after five tries.
+#[test]
+fn a_connect_timeout_is_an_outage_not_a_sent_attempt() {
+    use ureq::unversioned::{
+        resolver::*,
+        transport::{DefaultConnector, NextTimeout},
+    };
+    #[derive(Debug)]
+    struct Blackhole(std::sync::atomic::AtomicU32);
+    impl Resolver for Blackhole {
+        fn resolve(
+            &self,
+            _: &ureq::http::Uri,
+            _: &ureq::config::Config,
+            _: NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            let n = self.0.fetch_add(1, Ordering::Relaxed);
+            let phase = if n.is_multiple_of(2) { ureq::Timeout::Connect } else { ureq::Timeout::Resolve };
+            Err(ureq::Error::Timeout(phase))
+        }
+    }
+    let config = ureq::Agent::config_builder().http_status_as_error(false).build();
+    let mut client = Client::new("k".into(), Some("http://127.0.0.1:9".into()));
+    *client.http.lock().unwrap() =
+        ureq::Agent::with_parts(config, DefaultConnector::new(), Blackhole(Default::default()));
+    client.offline = Duration::from_secs(9);
+    let tools = RawValue::from_string("[]".into()).unwrap();
+    let req = Request::new("claude-opus-5-5", None, "", &tools);
+    let started = Instant::now();
+    let err = client.stream(&req, &[] as &[&str], &AtomicBool::new(false), |_| {}).err().unwrap();
+    assert!(err.to_string().starts_with("can't reach the API after"), "{err}");
+    assert!(started.elapsed() >= Duration::from_secs(9));
+}
+
 /// The model can take a while to begin its reply. Giving up on that wait
 /// re-sends the request, which is slow and is billed again.
 #[test]
