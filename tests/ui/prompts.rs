@@ -589,3 +589,20 @@ fn a_terminal_with_the_kitty_keyboard_protocol_and_24_bit_color() {
     app.exit();
     assert!(codes.lock().unwrap().contains(&"<1u".to_string()), "and off again on the way out: {codes:?}");
 }
+
+#[test]
+fn a_folder_that_cant_be_trusted_still_starts_a_session() {
+    let world = World::new("untrustable", &[]);
+    // The project folder is a link to one whose name has a line break.
+    let odd = world.root.join("odd\nname");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::remove_dir_all(world.proj()).unwrap();
+    std::os::unix::fs::symlink(&odd, world.proj()).unwrap();
+    world.write(".claude-jr.json", r#"{"mode": "plan"}"#);
+    let mut app = world.launch(&[], Some("mock"));
+    app.expect("Trust this folder? [y/N]");
+    app.send("y\r");
+    app.expect_all(&["can't be trusted", "ask anything"]);
+    assert!(!app.all().contains("plan mode"), "the folder isn't trusted");
+    app.exit();
+}

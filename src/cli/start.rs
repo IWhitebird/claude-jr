@@ -25,8 +25,10 @@ pub fn run(args: Args) -> Result<ExitCode, String> {
             );
             let mut answer = String::new();
             let _ = std::io::stdin().read_line(&mut answer);
-            if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-                config::trust()?;
+            if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+                && let Err(e) = config::trust()
+            {
+                note!("{e}; continuing without trusting this folder");
             }
         } else if !interactive {
             note!("ignoring {files}: this folder isn't trusted (run claudejr here once to trust it)");
