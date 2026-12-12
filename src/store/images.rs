@@ -125,8 +125,20 @@ fn store(path: &Path) -> Result<PathBuf, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("img").to_ascii_lowercase();
     let copy = store_dir().join(format!("{:016x}-{size}.{ext}", h.finish()));
     crate::sys::os::private_dir(&store_dir()).map_err(|e| e.to_string())?;
-    if !copy.exists() {
-        std::fs::copy(path, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    // A copy cut short (full disk, a kill) has the wrong size and is redone.
+    // Copied under a temporary name and renamed, so no one sees it half done.
+    let whole = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() == size);
+    if !whole(&copy) {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let tmp = copy.with_extension(format!("{ext}.{}.{nanos}.tmp", std::process::id()));
+        let done = std::fs::copy(path, &tmp).and_then(|_| std::fs::rename(&tmp, &copy));
+        if let Err(e) = done {
+            let _ = std::fs::remove_file(&tmp);
+            // Another process may have stored the same image meanwhile.
+            if !whole(&copy) {
+                return Err(format!("{}: {e}", copy.display()));
+            }
+        }
     }
     Ok(copy)
 }
@@ -364,6 +376,21 @@ mod tests {
         assert_eq!(std::fs::read(&stored).unwrap(), b"same bytes");
         std::fs::write(dir.join("c.PNG"), b"other").unwrap();
         assert_ne!(block(&dir.join("c.PNG")).unwrap()["source"]["data"], ba["source"]["data"]);
+    }
+
+    #[test]
+    fn a_truncated_stored_copy_is_replaced() {
+        crate::tools::test_home();
+        let dir = crate::tools::test_dir("images-truncated");
+        let a = dir.join("a.png");
+        std::fs::write(&a, b"the whole image, not cut short").unwrap();
+        let stored = store(&a).unwrap();
+        // As a copy cut short by a full disk or a kill leaves it.
+        std::fs::write(&stored, b"the whole").unwrap();
+        assert_eq!(store(&a).unwrap(), stored);
+        assert_eq!(std::fs::read(&stored).unwrap(), b"the whole image, not cut short");
+        let names: Vec<_> = std::fs::read_dir(store_dir()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(!names.iter().any(|n| n.to_string_lossy().ends_with(".tmp")), "no temp files left: {names:?}");
     }
 
     #[test]
