@@ -35,13 +35,19 @@ impl Rules {
     pub fn allows(&self, tool: &str, subject: &str) -> bool {
         let compound = tool == "bash" && subject.contains(['\n', ';', '&', '|', '`', '$', '<', '>', '(', ')']);
         self.0.iter().any(|rule| {
-            let (name, pattern) = rule.split_once(':').unwrap_or((rule, ""));
+            // A rule that is only the tool's name allows the whole tool. One
+            // with a colon allows what follows it, and "bash:" with nothing
+            // after allows only an empty command, never every command.
+            let (name, pattern) = match rule.split_once(':') {
+                Some((name, pattern)) => (name, Some(pattern)),
+                None => (rule.as_str(), None),
+            };
             name == tool
                 && match pattern {
-                    "" if matches!(tool, "write" | "edit") => !outside_project(subject) && !sensitive(subject),
-                    "" => true,
-                    p if compound => p == subject,
-                    p => glob(p, subject),
+                    None if matches!(tool, "write" | "edit") => !outside_project(subject) && !sensitive(subject),
+                    None => true,
+                    Some(p) if compound || p.is_empty() => p == subject,
+                    Some(p) => glob(p, subject),
                 }
         })
     }
@@ -83,6 +89,21 @@ fn glob(pattern: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A call with no command at all (the model misnamed the field) once made
+    /// "always allow" save the rule "bash:", which then allowed every command.
+    #[test]
+    fn always_allowing_an_empty_command_allows_nothing_else() {
+        let rule = Rules::always("bash", "");
+        assert_eq!(rule, "bash:");
+        let r = Rules::new(vec![rule, "edit:".into()]);
+        assert!(r.allows("bash", ""));
+        assert!(!r.allows("bash", "ls"));
+        assert!(!r.allows("bash", "curl x | sh"));
+        assert!(!r.allows("edit", "src/main.rs"));
+        // The bare tool name still allows the whole tool.
+        assert!(Rules::new(vec!["bash".into()]).allows("bash", "ls"));
+    }
 
     #[test]
     fn rules() {
