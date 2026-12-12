@@ -35,18 +35,24 @@ pub(super) fn told_plan(messages: &[Msg]) -> bool {
 impl Agent {
     /// Back to before `turn`: files the agent changed since then are restored
     /// and the conversation is cut there (cutting from the end keeps it valid).
+    /// If some files were restored and others not, it is still cut, since the
+    /// turns no longer match the files; it is kept only when nothing changed.
     pub(super) fn rewind(&mut self, turn: usize) {
         let Some(prompt) = self.messages.get(turn).and_then(Msg::prompt) else {
             return (self.core.emit)(Event::Error("nothing to rewind to there".into()));
         };
-        let files = match self.tools.checkpoints.restore_from(turn) {
-            Ok(n) => n,
-            Err(e) => return (self.core.emit)(Event::Error(e)),
+        let (files, error) = match self.tools.checkpoints.restore_from(turn) {
+            Ok(n) => (n, None),
+            Err((0, e)) => return (self.core.emit)(Event::Error(e)),
+            Err((n, e)) => (n, Some(e)),
         };
         self.messages.truncate(turn);
         self.session.truncate(&self.system, turn);
         self.told_plan = told_plan(&self.messages);
         (self.core.emit)(Event::Rewound { prompt, files });
+        if let Some(e) = error {
+            (self.core.emit)(Event::Error(e));
+        }
     }
 
     pub(super) fn resume(&mut self, pick: &Pick) {

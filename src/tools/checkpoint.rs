@@ -121,8 +121,9 @@ impl Checkpoints {
 
     /// Puts back every file changed in `turn` or later. Returns how many.
     /// Entries that can't be restored stay in the index for another try; the
-    /// error names them. Entries that fail validation are dropped.
-    pub fn restore_from(&self, turn: usize) -> Result<usize, String> {
+    /// error names them, and comes with how many files were still restored.
+    /// Entries that fail validation are dropped.
+    pub fn restore_from(&self, turn: usize) -> Result<usize, (usize, String)> {
         let mut s = self.0.lock().unwrap();
         let dir = s.dir.clone().unwrap_or_default();
         let all = std::mem::take(&mut s.entries);
@@ -162,7 +163,7 @@ impl Checkpoints {
         if let Some(Err(err)) = s.dir.as_ref().map(|d| write_index(d, &s.entries)) {
             errors.push(format!("couldn't update the checkpoint index: {err}"));
         }
-        if errors.is_empty() { Ok(restored.len()) } else { Err(errors.join("; ")) }
+        if errors.is_empty() { Ok(restored.len()) } else { Err((restored.len(), errors.join("; "))) }
     }
 }
 
@@ -221,7 +222,8 @@ mod tests {
 
         // Lose the backup of a (entry 0), keep b's.
         std::fs::remove_file(dir.join("cp/1-0")).unwrap();
-        let err = cp.restore_from(1).unwrap_err();
+        let (n, err) = cp.restore_from(1).unwrap_err();
+        assert_eq!(n, 1);
         assert!(err.contains("a.txt"), "{err}");
         assert!(!err.contains("b.txt"), "{err}");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "b1");
@@ -264,7 +266,7 @@ mod tests {
         // Entries that get past loading are still refused on restore.
         let bad = Entry { turn: 1, path: PathBuf::from("v.txt"), saved: None };
         cp.0.lock().unwrap().entries.push(bad);
-        let err = cp.restore_from(0).unwrap_err();
+        let (_, err) = cp.restore_from(0).unwrap_err();
         assert!(err.contains("v.txt"), "{err}");
         assert_eq!(index(&dir), "");
     }
@@ -405,7 +407,8 @@ mod tests {
         std::fs::write(&a, "v2").unwrap();
         // A folder where the temp index file goes makes writing the new index fail.
         std::fs::create_dir(dir.join("cp/index.jsonl.tmp")).unwrap();
-        let err = cp.restore_from(0).unwrap_err();
+        let (n, err) = cp.restore_from(0).unwrap_err();
+        assert_eq!(n, 1);
         assert!(err.starts_with("couldn't update the checkpoint index: "), "{err}");
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1", "the file itself was still restored");
     }

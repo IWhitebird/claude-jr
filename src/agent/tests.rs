@@ -706,3 +706,26 @@ fn rewind_that_cannot_restore_keeps_the_conversation() {
     assert!(matches!(events.first(), Some(Event::Rewound { files: 1, .. })));
     assert!(!sub.join("a.txt").exists());
 }
+
+#[cfg(unix)] // file modes as Unix has them
+#[test]
+fn rewind_that_restores_only_some_files_still_cuts_the_conversation() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = tool_use("w1", "write", json!({"path": "a.txt", "content": "new\n"}));
+    let b = tool_use("w2", "write", json!({"path": "sub/b.txt", "content": "hi\n"}));
+    let mut rig =
+        Rig::new("agent-rewind-partial", Mode::Bypass, vec![ok(tools_reply(&[a, b])), ok(text_reply("Wrote them."))]);
+    rig.run(vec![Command::Send("make a.txt and sub/b.txt".into())]);
+    assert!(rig.dir.join("a.txt").exists());
+    // a.txt can be removed again; removing sub/b.txt needs write access to sub.
+    let sub = rig.dir.join("sub");
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let events = rig.run(vec![Command::Rewind(Some(0))]);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!rig.dir.join("a.txt").exists());
+    assert!(matches!(events.first(), Some(Event::Rewound { files: 1, .. })), "{:?}", errors_of(&events));
+    let errors = errors_of(&events);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("b.txt") && !errors[0].contains("a.txt"), "{errors:?}");
+    assert!(rig.agent.messages.is_empty(), "a file was reverted, so the turns that wrote it are gone");
+}
