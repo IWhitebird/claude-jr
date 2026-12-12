@@ -20,6 +20,10 @@ struct Entry {
     path: PathBuf,
     /// The copy of the original, or None if the file didn't exist yet.
     saved: Option<PathBuf>,
+    /// Kept from a turn already cut (its restore failed): trying it again
+    /// mustn't stop a rewind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    carried: bool,
 }
 
 #[derive(Default)]
@@ -98,11 +102,20 @@ impl Checkpoints {
         s.entries.retain(|e| e.turn < turn || turn > 0);
         for e in s.entries.iter_mut().filter(|e| e.turn >= turn) {
             e.turn = turn - 1;
+            e.carried = true;
         }
         s.skipped.retain(|(t, _)| *t < turn);
         if let Some(dir) = &s.dir {
             let _ = write_index(dir, &s.entries);
         }
+    }
+
+    /// Whether what a restore from `turn` left behind is all kept from turns
+    /// already cut: then nothing of the current turns is waiting for a retry.
+    pub fn only_carried_left(&self, turn: usize) -> bool {
+        let s = self.0.lock().unwrap();
+        let mut left = s.entries.iter().filter(|e| e.turn >= turn).peekable();
+        left.peek().is_some() && left.all(|e| e.carried)
     }
 
     pub fn begin_turn(&self, turn: usize) {
@@ -137,7 +150,7 @@ impl Checkpoints {
         } else {
             None
         };
-        let entry = Entry { turn, path: path.to_path_buf(), saved };
+        let entry = Entry { turn, path: path.to_path_buf(), saved, carried: false };
         if let Ok(line) = serde_json::to_string(&entry) {
             let _ = std::fs::create_dir_all(&dir);
             let index = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("index.jsonl"));
@@ -306,6 +319,31 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_entry_that_fails_again_does_not_block_a_rewind() {
+        let dir = super::super::test_dir("checkpoint-carried");
+        let cp = Checkpoints::default();
+        cp.open(dir.join("cp"));
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "a1").unwrap();
+        cp.begin_turn(4);
+        cp.before_change(&a);
+        std::fs::remove_file(&a).unwrap();
+        std::fs::create_dir(&a).unwrap(); // a's target can never be written
+        assert!(cp.restore_from(4).is_err());
+        assert!(!cp.only_carried_left(4), "turn 4 is kept for a retry");
+        cp.forget_from(4); // the conversation was cut anyway
+
+        // Rewinding further back tries a again; it fails, but that mustn't stop the cut.
+        assert_eq!(cp.restore_from(2).unwrap_err().0, 0);
+        assert!(cp.only_carried_left(2));
+        cp.forget_from(2);
+        let again = Checkpoints::default();
+        again.open(dir.join("cp"));
+        assert!(again.restore_from(0).is_err());
+        assert!(again.only_carried_left(0), "still known after reloading the index");
+    }
+
+    #[test]
     fn older_restore_supersedes_newer_failure() {
         let dir = super::super::test_dir("checkpoint-supersede");
         let cp = Checkpoints::default();
@@ -341,7 +379,7 @@ mod tests {
         let victim = dir.join("v.txt");
         std::fs::write(&victim, "keep").unwrap();
         let entry = |path: &Path, saved: Option<PathBuf>| {
-            serde_json::to_string(&Entry { turn: 1, path: path.to_path_buf(), saved }).unwrap()
+            serde_json::to_string(&Entry { turn: 1, path: path.to_path_buf(), saved, carried: false }).unwrap()
         };
         let lines = [
             entry(Path::new("v.txt"), None),                   // relative target
@@ -358,7 +396,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
 
         // Entries that get past loading are still refused on restore.
-        let bad = Entry { turn: 1, path: PathBuf::from("v.txt"), saved: None };
+        let bad = Entry { turn: 1, path: PathBuf::from("v.txt"), saved: None, carried: false };
         cp.0.lock().unwrap().entries.push(bad);
         let (_, err) = cp.restore_from(0).unwrap_err();
         assert!(err.contains("v.txt"), "{err}");

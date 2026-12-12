@@ -43,7 +43,8 @@ impl Agent {
         };
         let (files, error) = match self.tools.checkpoints.restore_from(turn) {
             Ok(n) => (n, None),
-            Err((0, e)) => return (self.core.emit)(Event::Error(e)),
+            // Failures only in what was kept from turns already cut keep nothing.
+            Err((0, e)) if !self.tools.checkpoints.only_carried_left(turn) => return (self.core.emit)(Event::Error(e)),
             Err((n, e)) => (n, Some(e)),
         };
         // Entries kept for another try belong to turns about to be cut.

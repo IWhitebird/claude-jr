@@ -786,3 +786,26 @@ fn a_file_left_by_a_partial_rewind_is_restored_by_rewinding_further() {
     assert!(errors_of(&events).is_empty(), "{:?}", errors_of(&events));
     assert!(!sub.join("a.txt").exists(), "the file the cut turn created is gone");
 }
+
+#[cfg(unix)] // file modes as Unix has them
+#[test]
+fn a_file_that_stays_unrestorable_does_not_block_rewinding_further() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = tool_use("w1", "write", json!({"path": "sub/a.txt", "content": "new\n"}));
+    let b = tool_use("w2", "write", json!({"path": "b.txt", "content": "hi\n"}));
+    let replies = vec![ok(text_reply("Hello.")), ok(tools_reply(&[a, b])), ok(text_reply("Wrote them."))];
+    let mut rig = Rig::new("agent-rewind-partial-stuck", Mode::Bypass, replies);
+    std::fs::create_dir(rig.dir.join("sub")).unwrap();
+    rig.run(vec![Command::Send("hello".into())]);
+    rig.run(vec![Command::Send("make sub/a.txt and b.txt".into())]);
+    let sub = rig.dir.join("sub");
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o500)).unwrap();
+    rig.run(vec![Command::Rewind(Some(2))]);
+    assert_eq!(rig.agent.messages.len(), 2);
+    // sub/a.txt still can't be removed: the rewind says so, but still happens.
+    let events = rig.run(vec![Command::Rewind(Some(0))]);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(events.first(), Some(Event::Rewound { files: 0, .. })), "{:?}", errors_of(&events));
+    assert!(errors_of(&events)[0].contains("a.txt"));
+    assert!(rig.agent.messages.is_empty());
+}
