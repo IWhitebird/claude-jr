@@ -106,11 +106,30 @@ impl Core {
             let mut reply = reply;
             let cost = api::cost(&model, &reply.usage);
             (ctx.emit)(Event::Usage { usage: reply.usage, cost, main: ctx.main });
-            // A call that comes twice (a stream that repeats itself, a local
-            // server that gives every call one id) is run once: two with the
-            // same id would have the API refuse the conversation from here on.
-            let mut ids = std::collections::HashSet::new();
-            reply.content.retain(|b| b["type"] != "tool_use" || ids.insert(b["id"].to_string()));
+            // A call that comes twice (a stream that repeats itself) is run
+            // once, and a different call that reuses an id (a local server that
+            // gives every call one id) gets one of its own: two with the same id
+            // would have the API refuse the conversation from here on.
+            let taken: std::collections::HashSet<String> =
+                reply.content.iter().filter_map(|b| b["id"].as_str().map(String::from)).collect();
+            let (mut kept, mut used) = (Vec::new(), std::collections::HashSet::new());
+            reply.content.retain_mut(|b| {
+                if b["type"] != "tool_use" {
+                    return true;
+                }
+                let call = (b["id"].as_str().unwrap_or("").to_string(), b["name"].clone(), b["input"].clone());
+                if kept.contains(&call) {
+                    return false;
+                }
+                if !used.insert(call.0.clone()) {
+                    let fresh =
+                        (1..).map(|n| format!("{}_{n}", call.0)).find(|f| !taken.contains(f) && !used.contains(f));
+                    used.insert(fresh.clone().unwrap_or_default());
+                    b["id"] = Value::String(fresh.unwrap_or_default());
+                }
+                kept.push(call);
+                true
+            });
             if reply.content.is_empty() {
                 return Event::Error(format!("empty reply (stop reason: {})", reply.stop_reason));
             }
@@ -706,6 +725,29 @@ mod tests {
         assert_eq!(made.iter().map(|b| b["id"].as_str().unwrap()).collect::<Vec<_>>(), ["t1", "t2"]);
         let r = results_of(&rig, 2);
         assert_eq!(r.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
+    }
+
+    /// Different calls that share an id (a local server that gives every call
+    /// one id) are all run, each under an id of its own.
+    #[test]
+    fn different_calls_that_share_an_id_are_all_run() {
+        let shared = [
+            tool_use("call_0", "bash", json!({"command": "echo one"})),
+            tool_use("call_0", "bash", json!({"command": "echo two"})),
+            tool_use("call_0", "bash", json!({"command": "echo one"})),
+            tool_use("call_0", "bash", json!({"command": "echo two"})),
+        ];
+        let replies = vec![ok(blocks_reply(&shared, "tool_use")), ok(text_reply("done"))];
+        let mut rig = Rig::new("turn-shared-id", Mode::Bypass, replies);
+        assert!(errors_of(&send(&mut rig, "hi")).is_empty());
+        let made: Vec<Value> = rig.agent.messages[1].content();
+        assert_eq!(made.len(), 2, "{made:?}");
+        assert_eq!(made[0]["id"], "call_0");
+        assert_ne!(made[1]["id"], "call_0");
+        assert_eq!(made[1]["input"]["command"], "echo two");
+        let r = results_of(&rig, 2);
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert_eq!(r[1].0, made[1]["id"].as_str().unwrap());
     }
 
     /// A text block with nothing in it (models send one now and then, before
