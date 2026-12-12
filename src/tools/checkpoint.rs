@@ -115,7 +115,12 @@ impl Checkpoints {
             return;
         }
         let saved = if path.exists() {
-            let copy = dir.join(format!("{turn}-{}", s.entries.len()));
+            // Entries kept after a failed restore may already use a name.
+            let mut n = s.entries.len();
+            while s.entries.iter().any(|e| e.saved.as_deref() == Some(&dir.join(format!("{turn}-{n}")))) {
+                n += 1;
+            }
+            let copy = dir.join(format!("{turn}-{n}"));
             if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_FILE)
                 || std::fs::create_dir_all(&dir).is_err()
                 || std::fs::copy(path, &copy).is_err()
@@ -260,6 +265,39 @@ mod tests {
         assert_eq!(cp.restore_from(1), Ok(1));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "a1");
         assert_eq!(index(&dir), "");
+    }
+
+    #[test]
+    fn a_new_turn_after_a_partial_rewind_keeps_the_failed_backup() {
+        let dir = super::super::test_dir("checkpoint-reuse");
+        let cp = Checkpoints::default();
+        cp.open(dir.join("cp"));
+        let (a, b, c) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+        std::fs::write(&a, "a1").unwrap();
+        std::fs::write(&b, "b1").unwrap();
+        std::fs::write(&c, "c1").unwrap();
+        cp.begin_turn(4);
+        cp.before_change(&b); // 4-0
+        std::fs::write(&b, "b2").unwrap();
+        cp.before_change(&a); // 4-1
+        std::fs::write(&a, "a2").unwrap();
+
+        // a can't be restored (its target is a folder for now); b is.
+        std::fs::remove_file(&a).unwrap();
+        std::fs::create_dir(&a).unwrap();
+        let (n, _) = cp.restore_from(4).unwrap_err();
+        assert_eq!(n, 1);
+        std::fs::remove_dir(&a).unwrap();
+        std::fs::write(&a, "a2").unwrap();
+
+        // The conversation was cut, so turn 4 comes again and changes c.
+        cp.begin_turn(4);
+        cp.before_change(&c);
+        std::fs::write(&c, "c2").unwrap();
+
+        assert_eq!(cp.restore_from(4), Ok(2));
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "c1");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "a1", "a's backup wasn't overwritten");
     }
 
     #[test]
