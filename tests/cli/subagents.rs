@@ -85,3 +85,24 @@ fn a_subagent_can_start_one_of_its_own_and_no_deeper() {
     assert_eq!(leaf["agent"], "the middle > the leaf");
     assert!(steps.iter().filter(|l| l["type"] == "agent").count() >= 1);
 }
+
+#[test]
+fn a_subagent_worktree_of_a_folder_not_yet_committed_is_refused_and_cleaned_up() {
+    let e = Env::with(&[("MOCK_SCENARIO", "team")]);
+    let git = repository(&e);
+    let fresh = e.proj.join("newproj");
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(fresh.join("notes.txt"), "not committed\n").unwrap();
+    let mut cmd = e.command(&["-y", "-p", "split the work"]);
+    cmd.current_dir(&fresh);
+    let o = exec(cmd);
+    ok(&o);
+    let said = e.requests().last().unwrap()["messages"].to_string();
+    assert!(
+        said.contains("isn't in the last commit") && said.contains("Start the subagent without worktree"),
+        "{said}"
+    );
+    // Nothing is left behind: no worktree, no branch.
+    assert_eq!(git(&["worktree", "list"]).lines().count(), 1);
+    assert_eq!(git(&["branch", "--list", "claudejr/*"]), "");
+}

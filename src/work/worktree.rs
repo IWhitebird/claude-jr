@@ -88,7 +88,14 @@ impl Worktree {
                 .map_err(|e| format!("couldn't make the worktree: {e}"))?;
         }
         let inside = path.join(&subfolder);
-        Ok((Worktree { repo, path, branch, base }, inside))
+        let worktree = Worktree { repo, path, branch, base };
+        // A folder with nothing committed in it isn't checked out at all.
+        if !inside.is_dir() {
+            worktree.remove_folder();
+            let _ = git(&worktree.repo, &["branch", "-D", &worktree.branch]);
+            return Err("this folder isn't in the last commit, so a worktree would not have it".into());
+        }
+        Ok((worktree, inside))
     }
 
     /// Removes the worktree's folder and keeps its branch: once the work is
