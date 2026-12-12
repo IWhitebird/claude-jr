@@ -103,7 +103,7 @@ pub fn memory_files() -> Vec<PathBuf> {
 fn instructions(cwd: &Path) -> Vec<(PathBuf, String)> {
     candidates(cwd)
         .filter_map(|p| {
-            let mut text = std::fs::read_to_string(&p).ok()?;
+            let mut text = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned();
             if text.len() > MAX_FILE {
                 let cut = (0..=MAX_FILE).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
                 text.truncate(cut);
@@ -225,6 +225,17 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].len(), 32 * 1024 - 2);
         assert!(found[0].chars().all(|c| c == '\u{20ac}'));
+    }
+
+    #[test]
+    fn an_instruction_file_that_is_not_utf8_is_still_read() {
+        crate::tools::test_home();
+        let dir = crate::tools::test_dir("prompt-latin1");
+        // "caf\xe9" as saved in a Windows ANSI code page.
+        std::fs::write(dir.join("CLAUDE.md"), b"Use the caf\xe9 rules.").unwrap();
+        let found: Vec<String> =
+            instructions(&dir).into_iter().filter(|(p, _)| p.starts_with(&dir)).map(|(_, t)| t).collect();
+        assert_eq!(found, ["Use the caf\u{fffd} rules."]);
     }
 
     #[test]
