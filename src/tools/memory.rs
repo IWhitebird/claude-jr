@@ -31,8 +31,11 @@ pub static MEMORY: LazyLock<Box<RawValue>> = LazyLock::new(|| {
 
 /// This project's memory file.
 pub fn path() -> PathBuf {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    crate::store::config::data_dir().join("memory").join(folder_name(&cwd)).join("MEMORY.md")
+    path_in(&std::env::current_dir().unwrap_or_default())
+}
+
+fn path_in(cwd: &std::path::Path) -> PathBuf {
+    crate::store::config::data_dir().join("memory").join(folder_name(cwd)).join("MEMORY.md")
 }
 
 /// The memory folder's name for a project folder: readable, plus a hash of
@@ -56,13 +59,29 @@ fn legacy_name(cwd: &std::path::Path) -> String {
     cwd.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// The notes file's text; notes from before the hash are carried over until
-/// this project's own file is written.
+/// The notes file's text.
 fn read() -> Option<String> {
-    std::fs::read_to_string(path()).ok().or_else(|| {
-        let cwd = std::env::current_dir().ok()?;
-        let old = crate::store::config::data_dir().join("memory").join(legacy_name(&cwd)).join("MEMORY.md");
-        std::fs::read_to_string(old).ok()
+    read_in(&std::env::current_dir().ok()?)
+}
+
+/// Notes from before the hash are moved into the first project that reads
+/// them, so other projects sharing the old folder name don't inherit them.
+fn read_in(cwd: &std::path::Path) -> Option<String> {
+    let file = path_in(cwd);
+    std::fs::read_to_string(&file).ok().or_else(|| {
+        let old_dir = crate::store::config::data_dir().join("memory").join(legacy_name(cwd));
+        let old = old_dir.join("MEMORY.md");
+        if !old.is_file() {
+            return None;
+        }
+        let moved =
+            file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::rename(&old, &file).is_ok();
+        if moved {
+            let _ = std::fs::remove_dir(&old_dir); // only if now empty
+            std::fs::read_to_string(&file).ok()
+        } else {
+            std::fs::read_to_string(old).ok()
+        }
     })
 }
 
@@ -175,6 +194,19 @@ mod tests {
             assert!(names[i + 1..].iter().all(|b| b != a), "{names:?}");
         }
         assert_eq!(folder_name(std::path::Path::new("/a/b")), folder_name(std::path::Path::new("/a/b")));
+    }
+
+    #[test]
+    fn old_notes_go_to_one_project_only() {
+        super::super::test_home();
+        let (mine, other) = (std::path::Path::new("/zq/my-app"), std::path::Path::new("/zq/my_app"));
+        let old_dir = crate::store::config::data_dir().join("memory").join(legacy_name(mine));
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("MEMORY.md"), "- my-app note\n").unwrap();
+        assert_eq!(read_in(mine).unwrap(), "- my-app note\n");
+        assert_eq!(std::fs::read_to_string(path_in(mine)).unwrap(), "- my-app note\n");
+        assert_eq!(read_in(other), None);
+        assert_eq!(read_in(mine).unwrap(), "- my-app note\n");
     }
 
     #[test]
