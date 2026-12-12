@@ -47,3 +47,28 @@ fn sandbox_hides_home_without_home_variable() {
         assert!(hidden.contains(&passwd.as_str()), "{passwd} is not hidden: {args:?}");
     }
 }
+
+#[test]
+fn sandbox_refuses_a_folder_that_holds_home() {
+    // Binding such a folder would put the real home back over the hidden one.
+    let e = Env::new();
+    let bin = e.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ran = e.root.join("bwrap-ran");
+    std::fs::write(bin.join("bwrap"), format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(bin.join("bwrap"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let inner = e.proj.join("me");
+    std::fs::create_dir_all(&inner).unwrap();
+    let link = e.root.join("home-link");
+    std::os::unix::fs::symlink(&e.proj, &link).unwrap();
+    // A home inside the project, and the project itself as home through a symlink.
+    for home in [&inner, &link] {
+        let mut cmd = e.command(&["--sandbox", "-p", "hi"]);
+        cmd.env("HOME", home).env("PATH", &path);
+        let o = exec(cmd);
+        assert!(!ran.exists(), "sandbox started with HOME={}: {}", home.display(), o.err);
+        assert_ne!(o.code, 0, "HOME={}", home.display());
+        assert!(o.err.contains("not from / or your home directory"), "HOME={}: {}", home.display(), o.err);
+    }
+}

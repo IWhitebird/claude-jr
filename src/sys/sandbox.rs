@@ -84,8 +84,13 @@ pub fn exec(cfg: &SandboxConfig) -> String {
         return "--sandbox needs Linux (it uses bubblewrap)".into();
     }
     let Ok(cwd) = std::env::current_dir() else { return "can't read the working directory".into() };
+    // Resolved, so a home reached through a symlink is still recognised; and
+    // refused when the project holds it (/ or /home too), since binding the
+    // project would put the real home back over the hidden one.
     let home = crate::store::config::home();
-    if cwd == home || cwd == Path::new("/") {
+    let home = home.canonicalize().unwrap_or(home);
+    let cwd = cwd.canonicalize().unwrap_or(cwd);
+    if home.starts_with(&cwd) {
         return "run --sandbox from a project directory, not from / or your home directory".into();
     }
     let Ok(exe) = std::env::current_exe() else { return "can't find the claude-jr binary".into() };
