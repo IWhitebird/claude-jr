@@ -244,8 +244,15 @@ struct Job {
 
 impl Job {
     fn kill(&self) {
+        // Once it has ended its pid may belong to something else. The status
+        // is set before the pid is let go, so holding the lock keeps it ours.
+        let status = self.status.lock().unwrap();
+        if status.is_some() {
+            return;
+        }
         self.killed.store(true, Ordering::Relaxed);
         kill_tree(self.pid);
+        drop(status);
     }
 }
 
@@ -289,6 +296,8 @@ impl Jobs {
         let reaper_job = job.clone();
         let _ = thread::Builder::new().name("job-wait".into()).spawn(move || {
             let status = child.wait();
+            // Set before the pid is let go (with `child`), so a kill can't reach a reused pid.
+            let mut slot = reaper_job.status.lock().unwrap();
             os::release(reaper_job.pid);
             let status = match status {
                 Ok(s) => match s.code() {
@@ -298,7 +307,8 @@ impl Jobs {
                 },
                 Err(e) => format!("lost ({e})"),
             };
-            *reaper_job.status.lock().unwrap() = Some(status.clone());
+            *slot = Some(status.clone());
+            drop(slot);
             if let Some(notify) = &*inner.notify.lock().unwrap() {
                 notify(format!("Background job {} finished ({status}): {}", reaper_job.id, reaper_job.command));
             }
@@ -636,6 +646,24 @@ mod tests {
         assert_eq!(t.running_jobs(), 0);
         assert!(!t.kill_job(7));
         assert!(t.child_pids().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn killing_a_finished_job_leaves_its_old_pid_alone() {
+        // The pid (here, the process group) of a finished job may since have
+        // gone to something else; a kill must not reach it.
+        let (t, _dir) = test_tools("bash-jobs-kill-done");
+        tool(&t, "bash", json!({"command": "sleep 30 >/dev/null 2>&1 & echo $!", "background": true})).unwrap();
+        let out = tool(&t, "jobs", json!({"action": "wait", "id": 1, "timeout": 20})).unwrap();
+        assert!(out.contains("): exit 0\n"), "{out}");
+        let left = out.lines().last().unwrap().trim().to_string();
+        assert!(t.kill_job(1));
+        let killed = tool(&t, "jobs", json!({"action": "kill", "id": 1})).unwrap();
+        assert!(killed.contains("): exit 0"), "{killed}");
+        thread::sleep(Duration::from_millis(200));
+        let alive = tool(&t, "bash", json!({"command": format!("kill -0 {left} && echo alive; kill {left}")}));
+        assert_eq!(alive.as_deref(), Ok("alive\n"), "{left}");
     }
 
     #[test]
