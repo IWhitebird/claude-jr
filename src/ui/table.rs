@@ -25,7 +25,7 @@ enum Align {
 
 /// Column alignment from the separator row: `:--` left, `--:` right, `:-:` center.
 fn aligns(rows: &[String], n: usize) -> Vec<Align> {
-    let Some(sep) = rows.iter().find(|r| is_separator(r)) else { return vec![Align::Left; n] };
+    let Some(sep) = rows.get(1).filter(|r| is_separator(r)) else { return vec![Align::Left; n] };
     let mut a: Vec<Align> = cells(sep)
         .iter()
         .map(|c| match (c.starts_with(':'), c.ends_with(':')) {
@@ -49,7 +49,9 @@ fn cells(line: &str) -> Vec<String> {
 /// Draws the table. Returns false (drawing nothing) if it can't fit, so the
 /// caller can show the rows as plain text instead.
 pub fn render(rows: &[String], cols: usize, lead: Span, out: &mut Vec<String>) -> bool {
-    let mut table: Vec<Vec<String>> = rows.iter().filter(|r| !is_separator(r)).map(|r| cells(r)).collect();
+    // Only the line under the header is the separator; a later `| - | - |` is data.
+    let mut table: Vec<Vec<String>> =
+        rows.iter().enumerate().filter(|(i, r)| !(*i == 1 && is_separator(r))).map(|(_, r)| cells(r)).collect();
     let n = table.iter().map(Vec::len).max().unwrap_or(0);
     if n == 0 {
         return false;
@@ -161,6 +163,23 @@ mod tests {
                 "  └───────────┴────────┘",
             ]
         );
+    }
+
+    #[test]
+    fn keeps_dash_only_data_rows() {
+        let rows = ["| a | b |", "|---|---:|", "| x | 1 |", "| - | -- |", "| :- | - |"].map(String::from);
+        let mut out = Vec::new();
+        assert!(render(&rows, 80, span("  ", ""), &mut out));
+        let lines: Vec<String> = out.iter().map(|l| plain(l)).collect();
+        assert!(lines.contains(&"  │ -  │ -- │".to_string()), "{lines:#?}");
+        assert!(lines.contains(&"  │ :- │  - │".to_string()), "{lines:#?}");
+        // A dash-only header doesn't take the alignment from the real separator.
+        let rows = ["| - | - |", "|---|---:|", "| x | 100 |"].map(String::from);
+        let mut out = Vec::new();
+        assert!(render(&rows, 80, span("  ", ""), &mut out));
+        let lines: Vec<String> = out.iter().map(|l| plain(l)).collect();
+        assert_eq!(lines[1], "  │ - │   - │", "header kept, right-aligned");
+        assert_eq!(lines.len(), 5, "header, line, one row, two borders");
     }
 
     #[test]
