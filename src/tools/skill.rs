@@ -73,7 +73,8 @@ fn parse(file: &Path) -> Option<Skill> {
 fn split_front_matter(text: &str) -> Option<(&str, &str)> {
     let Some(rest) = text.strip_prefix("---") else { return Some(("", text)) };
     let end = rest.find("\n---")?;
-    let body = rest[end + 4..].trim_start_matches(['-', '\r', '\n']);
+    // Drop only the rest of the closing `---` line, then blank lines.
+    let body = rest[end + 4..].split_once('\n').map_or("", |(_, b)| b).trim_start_matches(['\r', '\n']);
     Some((&rest[..end], body))
 }
 
@@ -176,6 +177,10 @@ mod tests {
         assert!(parse(&dir.join("nothing/SKILL.md")).is_none());
         assert_eq!(split_front_matter("---\na: b\n---\n\n\nBody"), Some(("\na: b", "Body")));
         assert_eq!(split_front_matter("plain"), Some(("", "plain")));
+        // A body that starts with dashes right after the closing line keeps them.
+        assert_eq!(split_front_matter("---\na: b\n---\n- Bump\n- Tag\n"), Some(("\na: b", "- Bump\n- Tag\n")));
+        assert_eq!(split_front_matter("---\na: b\n---\r\n---\nx"), Some(("\na: b", "---\nx")));
+        assert_eq!(split_front_matter("---\na: b\n---"), Some(("\na: b", "")));
     }
 
     #[test]
