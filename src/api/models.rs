@@ -143,13 +143,22 @@ pub(super) fn price(model: &str) -> Option<(f64, f64, f64)> {
     })
 }
 
+/// Haiku 5.5 costs five times as much, in and out, for a request whose prompt
+/// is longer than this (cache reads and writes count toward the length).
+const HAIKU_LONG_PROMPT: u64 = 100_000;
+
+/// What one request cost. `u` is that request's own usage: the long-prompt
+/// price is decided request by request.
 pub fn cost(model: &str, u: &Usage) -> Option<f64> {
-    let (i, o, r) = price(cloud::claude(model))?;
+    let model = cloud::claude(model);
+    let (i, o, r) = price(model)?;
+    let prompt = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens;
+    let long = if family(model) == Some("haiku") && prompt > HAIKU_LONG_PROMPT { 5.0 } else { 1.0 };
     let tokens = u.input_tokens as f64 * i
         + u.cache_creation_input_tokens as f64 * i * 1.25
         + u.cache_read_input_tokens as f64 * r
         + u.output_tokens as f64 * o;
-    Some(tokens / 1e6)
+    Some(tokens * long / 1e6)
 }
 
 /// The context size assumed for a model of another provider that the config

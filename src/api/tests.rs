@@ -793,3 +793,22 @@ fn a_malformed_stream_is_an_error_or_harmless_never_a_crash() {
     assert_eq!(tool_input(r#"{"a":1}"#), json!({"a": 1}));
     assert!(tool_input("{").get("_invalid_json").is_some() && tool_input("null").get("_invalid_json").is_some());
 }
+
+/// Haiku 5.5 is billed five times higher for a request whose prompt passes
+/// 100,000 tokens, cache reads and writes included; other models have one price.
+#[test]
+fn a_long_prompt_on_haiku_costs_five_times_as_much() {
+    let short =
+        Usage { input_tokens: 1_000, cache_read_input_tokens: 99_000, output_tokens: 2_000, ..Default::default() };
+    let long = Usage { input_tokens: 1_001, ..short };
+    let at = |model, u: &Usage| cost(model, u).unwrap();
+    let base = (1_000.0 * 0.10 + 99_000.0 * 0.01 + 2_000.0 * 0.50) / 1e6;
+    assert!((at("claude-haiku-5-5", &short) - base).abs() < 1e-12, "{}", at("claude-haiku-5-5", &short));
+    assert!(at("claude-haiku-5-5", &long) > 4.9 * base && at("claude-haiku-5-5", &long) < 5.1 * base);
+    // Cache writes count toward the length too.
+    let written = Usage { cache_creation_input_tokens: 100_001, ..Default::default() };
+    assert!((at("claude-haiku-5-5", &written) - 100_001.0 * 0.125 * 5.0 / 1e6).abs() < 1e-9);
+    // Not the older Haiku, and not the other families.
+    assert!((at("claude-haiku-4-5", &long) / at("claude-haiku-4-5", &short) - 1.0).abs() < 0.01);
+    assert!((at("claude-sonnet-5-5", &long) / at("claude-sonnet-5-5", &short) - 1.0).abs() < 0.01);
+}
