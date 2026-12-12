@@ -18,9 +18,12 @@ pub fn outside_project(subject: &str) -> bool {
 
 /// True for files an edit must never get through on trust: git internals
 /// (hooks, config), and the agent's own settings and MCP server config.
+/// Each part is compared as Windows would open it: up to any `:` (a stream)
+/// and without trailing dots or spaces, so `.git.` and
+/// `.git::$INDEX_ALLOCATION` count as `.git` on every system.
 pub fn sensitive(subject: &str) -> bool {
     subject.split(['/', '\\', ':']).any(|c| {
-        let c = c.to_ascii_lowercase();
+        let c = c.trim_end_matches(['.', ' ']).to_ascii_lowercase();
         matches!(c.as_str(), ".git" | ".claude" | ".mcp.json" | ".claude-jr.json")
     })
 }
@@ -166,6 +169,14 @@ mod tests {
             ".claude-jr.json",
             ".claude/settings.json",
             ".GIT/config",
+            // Windows aliases: trailing dots and spaces are dropped, and
+            // `name::$INDEX_ALLOCATION` / `name:stream` name the same entry.
+            ".git./hooks/pre-commit",
+            ".git /config",
+            ".git. . /config",
+            ".git::$INDEX_ALLOCATION/hooks/pre-commit",
+            ".mcp.json.",
+            ".claude-jr.json:$DATA",
         ] {
             assert!(sensitive(p), "{p}");
         }
