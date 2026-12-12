@@ -372,8 +372,10 @@ impl Jobs {
 
 impl Jobs {
     pub fn kill_all(&self) {
-        for pid in self.pids() {
-            kill_tree(pid);
+        // Through each job's own kill, which leaves one that has ended alone.
+        let list = self.0.list.lock().unwrap().clone();
+        for job in list {
+            job.kill();
         }
     }
 }
