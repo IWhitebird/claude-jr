@@ -270,12 +270,15 @@ impl Tools {
 
     /// Stops background jobs and local MCP servers. Called on exit, because
     /// jobs run in their own process group and would otherwise outlive us.
+    /// A subagent's tools share the session's MCP servers, so they leave them.
     pub fn shutdown(&self) {
         for &pid in self.running.lock().unwrap().iter() {
             crate::sys::os::kill_tree(pid);
         }
         self.jobs.kill_all();
-        self.mcp.stop();
+        if !self.sub {
+            self.mcp.stop();
+        }
     }
 
     /// Runs a command the user typed (`!cmd`): same shell, no approval.

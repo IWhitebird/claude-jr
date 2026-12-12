@@ -487,6 +487,17 @@ done"#;
     }
 
     #[test]
+    fn a_subagents_shutdown_leaves_the_shared_servers_running() {
+        let cfg = ServerConfig { command: Some(bash()), args: vec!["-c".into(), SERVER.into()], ..Default::default() };
+        let (servers, _) = Servers::start(BTreeMap::from([("demo".to_string(), cfg)]));
+        let dir = crate::tools::test_dir("mcp_sub_shutdown");
+        let tools = crate::tools::Tools::new(dir.clone(), Vec::new(), servers);
+        tools.child_in(dir).shutdown();
+        let out = tools.run("mcp__demo__echo", &json!({}), &AtomicBool::new(false));
+        assert_eq!(out.unwrap(), "pong");
+    }
+
+    #[test]
     fn names_and_expansion() {
         assert_eq!(tool_id("my server", "do.thing"), "mcp__my_server__do_thing");
         assert_eq!(display_name("mcp__github__create_issue"), "github: create_issue");
