@@ -507,17 +507,20 @@ impl Capped {
         }
     }
 
-    /// Both ends made plain apart, so a sequence the cut leaves open can't
-    /// swallow the marker or the tail.
+    /// Output that fits is made plain whole; a cut one has its ends made plain
+    /// apart, so a sequence the cut leaves open can't swallow the marker or the tail.
     fn text(&mut self) -> String {
-        let mut s = super::plain::plain(&String::from_utf8_lossy(&self.head));
         let omitted = self.total - self.head.len() - self.tail.len();
-        if omitted > 0 {
-            let _ = write!(
-                s,
-                "\n\n... [{omitted} bytes omitted here; filter the command or send its output to a file to see them] ...\n\n"
-            );
+        if omitted == 0 {
+            let mut all = self.head.clone();
+            all.extend(self.tail.iter());
+            return super::plain::plain(&String::from_utf8_lossy(&all));
         }
+        let mut s = super::plain::plain(&String::from_utf8_lossy(&self.head));
+        let _ = write!(
+            s,
+            "\n\n... [{omitted} bytes omitted here; filter the command or send its output to a file to see them] ...\n\n"
+        );
         s.push_str(&super::plain::plain(&String::from_utf8_lossy(self.tail.make_contiguous())));
         s
     }
@@ -840,6 +843,16 @@ mod tests {
             osc.text(),
             "a\n\n... [11 bytes omitted here; filter the command or send its output to a file to see them] ...\n\nfail"
         );
+        // Output that fits whole is made plain whole, across the head/tail split.
+        let mut whole = Capped::new(8);
+        whole.push(b"a\x1b[32mok");
+        assert_eq!(whole.text(), "aok");
+        let mut cr = Capped::new(24);
+        cr.push(b"bar 10%\rbar 20%\rbar 30%\n");
+        assert_eq!(cr.text(), "bar 30%\n");
+        let mut utf = Capped::new(6);
+        utf.push("é€a".as_bytes());
+        assert_eq!(utf.text(), "é€a");
     }
 
     #[test]
