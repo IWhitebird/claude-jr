@@ -52,7 +52,7 @@ impl Swarm {
     /// The ids of the objects under `jobs/<job>/<folder>/`, with `suffix` taken off.
     fn ids(&self, folder: &str, suffix: &str) -> Result<Vec<String>, String> {
         let keys = self.bucket.keys(&self.key(&format!("{folder}/")))?;
-        Ok(keys.iter().map(|k| last(k).trim_end_matches(suffix).to_string()).collect())
+        Ok(keys.iter().map(|k| last(k).strip_suffix(suffix).unwrap_or(last(k)).to_string()).collect())
     }
 
     /// Puts the tasks in the bucket, each once; and the budget, once. How

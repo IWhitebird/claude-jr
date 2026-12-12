@@ -411,3 +411,12 @@ fn a_worker_whose_bucket_keeps_failing_gives_up_after_a_lease() {
     // (Windows takes a couple of seconds to refuse each connection.)
     assert!(started.elapsed() < Duration::from_secs(90), "{:?}", started.elapsed());
 }
+
+#[test]
+fn an_id_ending_in_the_suffix_keeps_it() {
+    let fake = Fake::start();
+    let swarm = fake.swarm("j");
+    let tasks = [json!({ "id": "report.json", "prompt": "p" }), json!({ "id": "report", "prompt": "p" })];
+    swarm.seed(&tasks, None).unwrap();
+    assert_eq!(swarm.ids("tasks", ".json").unwrap(), ["report", "report.json"]);
+}
