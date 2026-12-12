@@ -40,11 +40,27 @@ impl Input {
         text
     }
 
+    /// Throws the text away (ctrl+c); a recalled history entry gives way to
+    /// what was typed before browsing.
+    pub fn discard(&mut self) {
+        self.buf.clear();
+        self.back_to_draft();
+    }
+
     /// Takes the text out without remembering it (for secrets).
+    /// A recalled history entry gives way to what was typed before browsing.
     pub fn take_secret(&mut self) -> String {
-        self.cur = 0;
+        let text = std::mem::take(&mut self.buf);
+        self.back_to_draft();
+        text
+    }
+
+    /// Ends browsing with the text typed before it back in the (emptied) buffer.
+    fn back_to_draft(&mut self) {
+        let browsing = self.hist < self.history.len();
+        let draft = std::mem::take(&mut self.draft);
         self.stop_browsing();
-        std::mem::take(&mut self.buf)
+        self.load(if browsing { draft } else { String::new() });
     }
 
     /// Leaves history browsing: the next Up starts again from the newest entry.
@@ -296,6 +312,30 @@ mod tests {
             assert_eq!(i.text(), "c");
             i.down(80);
             assert_eq!(i.text(), "new", "the new text is the draft");
+        }
+    }
+
+    #[test]
+    fn stashing_or_discarding_a_recalled_entry_brings_the_draft_back() {
+        for stash in [false, true] {
+            let mut i = Input::default();
+            for s in ["b", "c"] {
+                i.insert(s);
+                i.take();
+            }
+            i.insert("long draft A");
+            i.up(80);
+            assert_eq!(i.text(), "c");
+            if stash {
+                assert_eq!(i.take_secret(), "c");
+            } else {
+                i.discard();
+            }
+            assert_eq!(i.text(), "long draft A", "the text typed before browsing is back");
+            i.insert("!");
+            assert_eq!(i.text(), "long draft A!", "the cursor is at its end");
+            i.down(80);
+            assert_eq!(i.text(), "long draft A!", "browsing has ended");
         }
     }
 

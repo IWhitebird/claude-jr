@@ -313,7 +313,7 @@ impl App {
 
     pub(super) fn ctrl_c(&mut self) {
         if !self.input.is_empty() {
-            self.input.clear();
+            self.input.discard();
         } else if self.work.is_some() {
             self.cancel();
         } else if self.quit_armed.is_some_and(|t| t.elapsed() < QUIT_WINDOW) {
