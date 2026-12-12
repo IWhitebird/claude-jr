@@ -85,7 +85,13 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
         None => shell().merged(cmd),
     };
 
-    let mut child = spawn(&script, &cwd)?;
+    // The early returns below would skip the read-and-remove at the end.
+    let drop_cwd_file = || {
+        if let Some(f) = &cwd_file {
+            let _ = std::fs::remove_file(f);
+        }
+    };
+    let mut child = spawn(&script, &cwd).inspect_err(|_| drop_cwd_file())?;
     let pid = child.id();
     t.running.lock().unwrap().push(pid);
     t.live.lock().unwrap().push(pid);
@@ -103,7 +109,10 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                drop_cwd_file();
+                return Err(e.to_string());
+            }
         }
         if cancel.load(Ordering::Relaxed) {
             stopped = Some("Cancelled by the user".to_string());
@@ -543,6 +552,34 @@ mod tests {
             let _ = std::fs::remove_file(f);
         }
         assert_eq!(*t.cwd.lock().unwrap(), start);
+    }
+
+    #[test]
+    fn a_failed_start_leaves_no_cwd_file_behind() {
+        let (t, _dir) = test_tools("gone-cwd");
+        let gone = test_dir("gone-cwd-folder");
+        std::fs::remove_dir(&gone).unwrap();
+        *t.cwd.lock().unwrap() = gone;
+        let prefix = format!("claude-jr-{}-", std::process::id());
+        let ours = || -> std::collections::HashSet<PathBuf> {
+            std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .map(|e| e.path())
+                .collect()
+        };
+        let before = ours();
+        assert!(t.run("bash", &json!({"command": "true"}), &AtomicBool::new(false)).is_err());
+        // Other tests' commands make and remove their own files meanwhile;
+        // only one that stays was left by the failed start.
+        let mut new: Vec<_> = ours().difference(&before).cloned().collect();
+        let start = Instant::now();
+        while !new.is_empty() && start.elapsed() < Duration::from_secs(20) {
+            thread::sleep(Duration::from_millis(50));
+            new.retain(|f| f.exists());
+        }
+        assert!(new.is_empty(), "left behind: {new:?}");
     }
 
     #[test]
