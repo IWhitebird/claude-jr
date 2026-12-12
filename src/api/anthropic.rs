@@ -142,8 +142,18 @@ pub(super) fn read_sse(
                 if let Some(s) = ev["delta"]["stop_reason"].as_str() {
                     stop_reason = s.to_string();
                 }
-                if let Some(n) = ev["usage"]["output_tokens"].as_u64() {
-                    usage.output_tokens = n;
+                // The counts here are cumulative: with server tools the
+                // input and cache counts grow past message_start's.
+                let u = &ev["usage"];
+                for (key, field) in [
+                    ("output_tokens", &mut usage.output_tokens),
+                    ("input_tokens", &mut usage.input_tokens),
+                    ("cache_creation_input_tokens", &mut usage.cache_creation_input_tokens),
+                    ("cache_read_input_tokens", &mut usage.cache_read_input_tokens),
+                ] {
+                    if let Some(n) = u[key].as_u64() {
+                        *field = n;
+                    }
                 }
             }
             "message_stop" => {
