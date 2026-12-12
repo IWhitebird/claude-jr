@@ -95,6 +95,8 @@ impl App {
                     self.input.clear();
                     return self.note("No key set. Type /login when you're ready.", DIM);
                 }
+                // The stash is shown in clear later: the key never goes there.
+                KeyCode::Char('s') if ctrl => return,
                 _ => {}
             },
             None => {}

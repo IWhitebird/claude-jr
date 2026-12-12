@@ -206,6 +206,23 @@ fn the_key_prompt_takes_a_pasted_key() {
 }
 
 #[test]
+fn the_key_prompt_never_stashes_the_key() {
+    let world = World::new("keystash", &[("MOCK_ROUNDS", "0")]);
+    let mut app = world.launch(&[], None);
+    app.expect("Paste your Anthropic API key");
+    app.send("\x1b[200~sk-ant-secret-42\x1b[201~");
+    app.expect("••••••••••••••••");
+    app.send(CTRL_S); // must not move the key into the stash
+    app.send(ESC);
+    app.expect("No key set. Type /login when you're ready.");
+    app.send(CTRL_S); // would bring a stash back, in clear
+    app.send("!echo after\r");
+    app.expect("⎿ after");
+    assert!(!app.all().contains("sk-ant-secret-42"), "the key is never drawn:\n{}", app.all());
+    app.exit();
+}
+
+#[test]
 fn continuing_shows_the_whole_earlier_conversation() {
     let world = World::new("replay", &[("MOCK_ROUNDS", "1")]);
     let mut app = world.start(&["-y"]);
