@@ -19,7 +19,7 @@ pub fn trim() {
     for &(start, len) in REGIONS.get_or_init(regions) {
         // SAFETY: the range is a mapping of this program's file, which stays
         // mapped for the life of the process, and every page in it is still
-        // the file's own; dropping them loses nothing, the next access reads
+        // the file's own (none has a private copy, resident or swapped); dropping them loses nothing, the next access reads
         // them back.
         unsafe { madvise(start as *mut u8, len, MADV_DONTNEED) };
     }
@@ -30,7 +30,12 @@ pub fn trim() {
 #[cfg(target_os = "linux")]
 fn regions() -> Vec<(usize, usize)> {
     let Ok(maps) = std::fs::read_to_string("/proc/self/smaps") else { return Vec::new() };
-    let here = regions as *const () as usize;
+    regions_in(&maps, regions as *const () as usize)
+}
+
+/// The same, from the text of smaps, for the file mapped at `here`.
+#[cfg(target_os = "linux")]
+fn regions_in(maps: &str, here: usize) -> Vec<(usize, usize)> {
     let mut ranges: Vec<(usize, usize, &str, &str, bool)> = Vec::new();
     for line in maps.lines() {
         if let Some((start, end, perms, file)) = range(line) {
@@ -38,9 +43,10 @@ fn regions() -> Vec<(usize, usize)> {
         } else if line.as_bytes().first().is_some_and(u8::is_ascii_hexdigit) && line.contains('-') {
             // A region with no file (heap, stacks): what follows is about it.
             ranges.push((0, 0, "", "", false));
-        } else if line.starts_with("Anonymous:") && !line.ends_with(" 0 kB") {
+        } else if (line.starts_with("Anonymous:") || line.starts_with("Swap:")) && !line.ends_with(" 0 kB") {
             // Pages the loader patched (addresses filled in at start-up) are
-            // no longer the file's: this region must stay as it is.
+            // no longer the file's, whether in memory or swapped out: this
+            // region must stay as it is.
             if let Some(last) = ranges.last_mut() {
                 last.4 = false;
             }
@@ -100,6 +106,23 @@ mod tests {
         assert_eq!(range("7ffc1000-7ffc2000 rw-p 00000000 00:00 0   [stack]"), None);
         assert_eq!(range("7f001000-7f002000 rw-p 00000000 00:00 0 "), None);
         assert_eq!(range("Rss:                 148 kB"), None);
+    }
+
+    #[test]
+    fn a_patched_region_stays_even_when_swapped_out() {
+        let smaps = "\
+1000-2000 r-xp 00000000 103:02 1234   /bin/cj
+Anonymous:             0 kB
+Swap:                  0 kB
+2000-3000 r--p 00001000 103:02 1234   /bin/cj
+Anonymous:             0 kB
+Swap:                  4 kB
+SwapPss:               4 kB
+3000-4000 r--p 00002000 103:02 1234   /bin/cj
+Anonymous:             4 kB
+Swap:                  0 kB
+";
+        assert_eq!(regions_in(smaps, 0x1500), vec![(0x1000, 0x1000)]);
     }
 
     #[test]
