@@ -88,6 +88,18 @@ impl Checkpoints {
         }
     }
 
+    /// Forgets what is left for `turn` and later (the files stay as they
+    /// are): after the conversation is cut there, those turns are gone and
+    /// their numbers will be reused by new ones.
+    pub fn forget_from(&self, turn: usize) {
+        let mut s = self.0.lock().unwrap();
+        s.entries.retain(|e| e.turn < turn);
+        s.skipped.retain(|(t, _)| *t < turn);
+        if let Some(dir) = &s.dir {
+            let _ = write_index(dir, &s.entries);
+        }
+    }
+
     pub fn begin_turn(&self, turn: usize) {
         self.0.lock().unwrap().turn = turn;
     }

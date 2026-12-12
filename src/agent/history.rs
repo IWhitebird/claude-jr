@@ -46,6 +46,8 @@ impl Agent {
             Err((0, e)) => return (self.core.emit)(Event::Error(e)),
             Err((n, e)) => (n, Some(e)),
         };
+        // Entries kept for another try belong to turns about to be cut.
+        self.tools.checkpoints.forget_from(turn);
         self.messages.truncate(turn);
         self.session.truncate(&self.system, turn);
         self.told_plan = told_plan(&self.messages);

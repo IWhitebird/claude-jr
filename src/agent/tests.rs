@@ -729,3 +729,34 @@ fn rewind_that_restores_only_some_files_still_cuts_the_conversation() {
     assert!(errors[0].contains("b.txt") && !errors[0].contains("a.txt"), "{errors:?}");
     assert!(rig.agent.messages.is_empty(), "a file was reverted, so the turns that wrote it are gone");
 }
+
+#[test]
+fn a_new_turn_after_a_partial_rewind_gets_its_own_checkpoints() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = tool_use("w1", "write", json!({"path": "a.txt", "content": "new\n"}));
+    let b = tool_use("w2", "write", json!({"path": "sub/b.txt", "content": "hi\n"}));
+    let again = tool_use("w3", "write", json!({"path": "sub/b.txt", "content": "changed\n"}));
+    let replies = vec![
+        ok(tools_reply(&[a, b])),
+        ok(text_reply("Wrote them.")),
+        ok(tools_reply(&[again])),
+        ok(text_reply("Changed it.")),
+    ];
+    let mut rig = Rig::new("agent-rewind-partial-again", Mode::Bypass, replies);
+    rig.run(vec![Command::Send("make a.txt and sub/b.txt".into())]);
+    let sub = rig.dir.join("sub");
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o500)).unwrap();
+    rig.run(vec![Command::Rewind(Some(0))]);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(rig.agent.messages.is_empty());
+    // The new turn reuses index 0 and changes the b.txt that was left behind.
+    rig.run(vec![Command::Send("change sub/b.txt".into())]);
+    assert_eq!(std::fs::read_to_string(sub.join("b.txt")).unwrap(), "changed\n");
+    let events = rig.run(vec![Command::Rewind(Some(0))]);
+    assert!(errors_of(&events).is_empty(), "{:?}", errors_of(&events));
+    assert_eq!(
+        std::fs::read_to_string(sub.join("b.txt")).unwrap(),
+        "hi\n",
+        "back to how the file was when the new turn began, not the abandoned one"
+    );
+}
