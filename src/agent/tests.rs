@@ -730,6 +730,7 @@ fn rewind_that_restores_only_some_files_still_cuts_the_conversation() {
     assert!(rig.agent.messages.is_empty(), "a file was reverted, so the turns that wrote it are gone");
 }
 
+#[cfg(unix)] // file modes as Unix has them
 #[test]
 fn a_new_turn_after_a_partial_rewind_gets_its_own_checkpoints() {
     use std::os::unix::fs::PermissionsExt;
