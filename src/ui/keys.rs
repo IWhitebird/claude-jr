@@ -178,7 +178,11 @@ impl App {
                         self.answer(text);
                     } else if !text.trim().is_empty() {
                         self.submit(text);
-                        if let Some(stashed) = self.stash.take() {
+                        // Not into a prompt that opened (the key prompt would
+                        // hide it and save it as part of the key): it waits.
+                        if self.prompts.is_empty()
+                            && let Some(stashed) = self.stash.take()
+                        {
                             self.input.insert(&stashed);
                         }
                     }

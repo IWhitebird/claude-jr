@@ -223,6 +223,29 @@ fn the_key_prompt_never_stashes_the_key() {
 }
 
 #[test]
+fn a_stash_stays_out_of_the_key_prompt() {
+    let world = World::new("keydraft", &[("MOCK_ROUNDS", "0")]);
+    let credentials = world.config_dir().join("credentials");
+    let mut app = world.launch(&[], None);
+    app.expect("Paste your Anthropic API key");
+    app.send(ESC);
+    app.expect("No key set. Type /login when you're ready.");
+    app.send("draft");
+    app.send(CTRL_S);
+    app.send("hello\r"); // queued; opens the key prompt
+    app.expect_all(&["Paste your Anthropic API key", "queued: hello"]);
+    app.send("\x1b[200~sk-ant-test-0123\x1b[201~");
+    app.send("\r");
+    app.expect_all(&["Saved your API key to", "> hello", "Done. Here's what happened:"]);
+    assert_eq!(std::fs::read_to_string(&credentials).unwrap(), "sk-ant-test-0123");
+    app.expect("ctrl+s brings back what you stashed");
+    app.send(CTRL_S);
+    app.expect("> draft");
+    app.send(CTRL_U);
+    app.exit();
+}
+
+#[test]
 fn continuing_shows_the_whole_earlier_conversation() {
     let world = World::new("replay", &[("MOCK_ROUNDS", "1")]);
     let mut app = world.start(&["-y"]);
