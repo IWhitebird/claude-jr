@@ -15,8 +15,13 @@ fn s3() -> S3 {
 
 /// The fake S3, answering 503 to a PUT of any key containing `refuse` (if not empty).
 fn s3_refusing(refuse: &str) -> S3 {
+    s3_with(refuse, "")
+}
+
+/// As s3_refusing, and answering 412 to a renewal of any key containing `lose` (if not empty).
+fn s3_with(refuse: &str, lose: &str) -> S3 {
     let mut child = Command::new("python3")
-        .args(["-I", &format!("{}/bench/s3mock.py", env!("CARGO_MANIFEST_DIR")), "0", refuse])
+        .args(["-I", &format!("{}/bench/s3mock.py", env!("CARGO_MANIFEST_DIR")), "0", refuse, lose])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -164,4 +169,34 @@ fn a_run_whose_upload_fails_is_still_billed_and_its_result_written() {
     let o = exec(s3.command(&e, &["swarm", "status", "up"]));
     let status: serde_json::Value = serde_json::from_str(&o.out).unwrap_or_else(|err| panic!("{err}: {}", o.out));
     assert!((status["spent_usd"].as_f64().unwrap() - cost).abs() < 1e-5, "{status:#}");
+}
+
+#[test]
+fn a_finished_run_whose_hold_is_lost_while_uploading_is_still_billed() {
+    let e = Env::new();
+    // Every renewal finds the hold taken over: the run (far shorter than a
+    // third of the lease) ends, and the renewal before its upload finds it lost.
+    let s3 = s3_with("", "/claims/");
+    let tasks = e.root.join("tasks.jsonl");
+    std::fs::write(&tasks, "{\"id\": \"only\", \"prompt\": \"swarm task one\"}\n").unwrap();
+    let o = exec(s3.command(&e, &["swarm", "seed", "lost", tasks.to_str().unwrap(), "--budget", "0.000001"]));
+    ok(&o);
+    let mut cmd = s3.command(&e, &["swarm", "work", "lost", "--slots", "1", "--name", "one", "-y"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut worker = cmd.spawn().unwrap();
+    // Billed, the worker sees the budget spent and leaves; unbilled, it would
+    // wait for the hold to expire and run the task again.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while worker.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = worker.kill();
+    let o = worker.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    let o = exec(s3.command(&e, &["swarm", "status", "lost"]));
+    let status: serde_json::Value = serde_json::from_str(&o.out).unwrap_or_else(|err| panic!("{err}: {}", o.out));
+    assert!(status["spent_usd"].as_f64().unwrap() > 0.0, "{status:#} {out}");
+    assert_eq!(status["results"].as_u64(), Some(0), "{status:#}");
+    let figures: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_else(|err| panic!("{err}: {out}"));
+    assert_eq!((figures["lost"].as_u64(), figures["stopped_for_budget"].as_bool()), (Some(1), Some(true)), "{figures}");
 }

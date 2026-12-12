@@ -178,11 +178,6 @@ pub(super) fn run_in(
         }
     };
 
-    let (files, upload_failed) = match upload(swarm, hold, id, &work, &supplied, stop)? {
-        Ok(done) => done,
-        Err(outcome) => return Ok(outcome),
-    };
-
     // What the run reported: one JSON object, with what it cost.
     let printed = fs::read_to_string(&report_path).unwrap_or_default();
     let parsed = serde_json::from_str::<Value>(printed.trim())
@@ -190,6 +185,18 @@ pub(super) fn run_in(
         .or_else(|| printed.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()))
         .filter(Value::is_object);
     let cost = parsed.as_ref().and_then(|r| r["cost_usd"].as_f64()).unwrap_or(0.0);
+
+    let (files, upload_failed) = match upload(swarm, hold, id, &work, &supplied, stop)? {
+        Ok(done) => done,
+        // No result (the hold is gone or this worker is leaving), but the run
+        // finished and its money is spent: it goes on the bill.
+        Err(outcome) => {
+            if cost > 0.0 {
+                swarm.spend(cost)?;
+            }
+            return Ok(outcome);
+        }
+    };
     let mut result = json!({
         "exit": status.code(),
         "seconds": ((now() - started.0) * 100.0).round() / 100.0,
@@ -217,7 +224,7 @@ pub(super) type Uploaded = (Vec<String>, Vec<String>);
 /// changed. The hold is renewed as it goes and once more at the end, so a long
 /// upload keeps the task; Err(outcome) if it was lost or this worker is leaving.
 /// A file the bucket refuses is named in the second list, and the run still
-/// gets its result and its bill.
+/// gets its result and its bill (on Err, the caller still bills it).
 pub(super) fn upload(
     swarm: &Swarm,
     hold: &mut Hold,
