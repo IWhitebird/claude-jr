@@ -286,6 +286,7 @@ impl Agent {
             sub_system: OnceLock::new(),
             request: Mutex::default(),
         };
+        let told_plan = history::told_plan(&messages);
         let mut agent = Agent {
             web: cfg.web,
             defs: tools.definitions(true, web, cfg.interactive, true),
@@ -294,7 +295,7 @@ impl Agent {
             system,
             messages,
             session,
-            told_plan: false,
+            told_plan,
         };
         agent.close_open_calls("Not run: the session ended.");
         (agent.core.emit)(Event::Ready {

@@ -2,7 +2,7 @@
 // point, /resume switches to a saved one, and the transcript is what the UI
 // shows of a conversation it didn't watch happen.
 
-use super::{Agent, Event, Shown, turn};
+use super::{Agent, Event, Shown, permit, turn};
 use crate::store::session::{Loaded, Msg, Pick, Session};
 use crate::tools;
 use serde_json::Value;
@@ -19,6 +19,19 @@ pub(super) fn damaged(dropped: usize) -> Option<String> {
     (dropped > 0).then_some(said)
 }
 
+/// Whether the newest plan-mode note in `messages` said plan mode is on.
+pub(super) fn told_plan(messages: &[Msg]) -> bool {
+    let note = messages.iter().rev().filter(|m| m.user).find_map(|m| {
+        let content = m.content();
+        content
+            .iter()
+            .rev()
+            .filter_map(|b| b["text"].as_str())
+            .find_map(|t| (t == permit::PLAN_ON || t == permit::PLAN_OFF).then(|| t == permit::PLAN_ON))
+    });
+    note.unwrap_or(false)
+}
+
 impl Agent {
     /// Back to before `turn`: files the agent changed since then are restored
     /// and the conversation is cut there (cutting from the end keeps it valid).
@@ -32,6 +45,7 @@ impl Agent {
         };
         self.messages.truncate(turn);
         self.session.truncate(&self.system, turn);
+        self.told_plan = told_plan(&self.messages);
         (self.core.emit)(Event::Rewound { prompt, files });
     }
 
@@ -41,6 +55,7 @@ impl Agent {
         };
         self.tools.checkpoints.open(session.checkpoint_dir());
         (self.session, self.system, self.messages, self.told_plan) = (session, system, messages, false);
+        self.told_plan = told_plan(&self.messages);
         self.close_open_calls("Not run: the session ended.");
 
         (self.core.emit)(Event::Resumed { name: self.session.name.clone(), messages: self.messages.len() });

@@ -556,6 +556,32 @@ fn plan_mode_is_announced_once_and_retracted_once() {
 }
 
 #[test]
+fn plan_mode_saved_in_a_session_is_retracted_after_loading_it() {
+    let mut rig = Rig::new("agent-plan-saved", Mode::Plan, vec![ok(text_reply("a")), ok(text_reply("b"))]);
+    rig.run(vec![Command::Send("one".into()), Command::Rename("unit-plan-saved".into())]);
+
+    // Continued with -c in default mode.
+    let mut cfg = config(None, Mode::Default);
+    cfg.resume = Some(Pick::Named("unit-plan-saved".into()));
+    let started = Rig::with("agent-plan-saved-2", cfg);
+    assert!(started.agent.told_plan, "the saved history last said plan mode is on");
+
+    // Switched to with /resume from a default-mode session.
+    tick();
+    rig.agent.core.mode.set(Mode::Default);
+    rig.run(vec![Command::Clear]);
+    rig.run(vec![Command::Resume(Pick::Named("unit-plan-saved".into()))]);
+    rig.run(vec![Command::Send("two".into())]);
+    assert!(rig.bodies()[1].contains("Plan mode is off."), "the resumed plan note is retracted");
+
+    // Rewinding to before the retraction brings the note back; past it, forgets it.
+    rig.agent.rewind(2);
+    assert!(rig.agent.told_plan);
+    rig.agent.rewind(0);
+    assert!(!rig.agent.told_plan);
+}
+
+#[test]
 fn image_paths_in_a_message_are_attached() {
     let mut rig = Rig::new("agent-images", Mode::Default, vec![ok(text_reply("nice"))]);
     let shot = rig.dir.join("shot.png");
