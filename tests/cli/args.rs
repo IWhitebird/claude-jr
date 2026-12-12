@@ -132,6 +132,20 @@ fn saved_credentials_are_used() {
 }
 
 #[test]
+fn a_blank_api_key_variable_falls_back_to_saved_credentials() {
+    let e = Env::new();
+    std::fs::create_dir_all(e.config_dir()).unwrap();
+    std::fs::write(e.config_dir().join("credentials"), "from-file\n").unwrap();
+    for blank in ["", "  "] {
+        let mut cmd = e.command(&["-p", "hi"]);
+        cmd.env("ANTHROPIC_API_KEY", blank);
+        let o = exec(cmd);
+        ok(&o);
+        assert!(o.out.contains("Done."), "{}", o.out);
+    }
+}
+
+#[test]
 fn interactive_needs_a_terminal() {
     let e = Env::new();
     let o = e.run(&[]);

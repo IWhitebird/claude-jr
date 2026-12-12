@@ -189,7 +189,7 @@ impl App {
                     self.note(&format!("Could not remove the saved API key ({}): {e}", path.display()), RED);
                     return;
                 }
-                let env = if std::env::var_os("ANTHROPIC_API_KEY").is_some() {
+                let env = if std::env::var("ANTHROPIC_API_KEY").is_ok_and(|k| !k.trim().is_empty()) {
                     " ANTHROPIC_API_KEY is still set in your environment and will be used next time."
                 } else {
                     ""

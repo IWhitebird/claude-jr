@@ -237,8 +237,7 @@ fn credentials() -> PathBuf {
 
 /// The API key: ANTHROPIC_API_KEY if set, else the one saved with /login.
 pub fn api_key() -> Option<String> {
-    std::env::var("ANTHROPIC_API_KEY")
-        .ok()
+    env("ANTHROPIC_API_KEY")
         .or_else(|| std::fs::read_to_string(credentials()).ok())
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
