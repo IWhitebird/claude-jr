@@ -24,6 +24,8 @@ struct Store {
     pages: u64,
     /// How many writes to apply and then hang up on without a reply.
     drop_replies: u64,
+    /// How many reads to hang up on without a reply.
+    fail_gets: u64,
 }
 
 struct Fake {
@@ -197,6 +199,10 @@ fn serve(mut conn: TcpStream, store: &Mutex<Store>) {
         },
         _ => (405, vec![], vec![]),
     };
+    if method == "GET" && !target.contains("list-type") && s.fail_gets > 0 {
+        s.fail_gets -= 1;
+        return; // the read fails in transit
+    }
     if method == "PUT" && status == 200 && s.drop_replies > 0 {
         s.drop_replies -= 1;
         return; // applied, but the reply is lost
@@ -278,6 +284,24 @@ fn a_renewal_whose_reply_was_lost_is_not_taken_for_a_lost_hold() {
     lock(&fake.store).drop_replies = 1;
     assert!(mine.renew().is_err());
     // The next one finds the claim is still its own and renews it.
+    assert!(mine.renew().unwrap());
+    assert!(mine.renew().unwrap());
+    assert_eq!(fake.body("jobs/j/claims/t").unwrap()["worker"], "me");
+}
+
+#[test]
+fn a_renewal_that_landed_unanswered_still_counts_after_more_failures() {
+    let fake = Fake::start();
+    let swarm = fake.swarm("j");
+    let mut mine = Hold::new(&swarm, "t", "me");
+    assert!(mine.take(false).unwrap());
+    // The renewal lands but its reply is lost.
+    lock(&fake.store).drop_replies = 1;
+    assert!(mine.renew().is_err());
+    // The next one is refused, and the read that would show why fails too.
+    lock(&fake.store).fail_gets = 2;
+    assert!(mine.renew().is_err());
+    // What is there is still the renewal that landed: the hold is this worker's.
     assert!(mine.renew().unwrap());
     assert!(mine.renew().unwrap());
     assert_eq!(fake.body("jobs/j/claims/t").unwrap()["worker"], "me");

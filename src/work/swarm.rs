@@ -144,8 +144,9 @@ pub struct Hold<'a> {
     key: String,
     pub worker: String,
     tag: String,
-    /// The last renewal sent, in case it landed and only its reply was lost.
-    tried: Vec<u8>,
+    /// The renewals sent since the last confirmed one, in case one landed
+    /// and only its reply was lost.
+    tried: Vec<Vec<u8>>,
     pub took_over: bool,
 }
 
@@ -199,17 +200,19 @@ impl<'a> Hold<'a> {
     /// this worker was too slow to renew.
     pub fn renew(&mut self) -> Result<bool, String> {
         let body = self.body();
-        let tried = std::mem::replace(&mut self.tried, body.clone());
+        self.tried.push(body.clone());
         match self.swarm.bucket.put(&self.key, &body, Cond::Match(&self.tag))? {
             Some(tag) => {
                 self.tag = tag;
+                self.tried.clear();
                 Ok(true)
             }
-            // Changed since; but if what is there is the last renewal, whose
-            // reply was lost, the hold is still this worker's.
+            // Changed since; but if what is there is a renewal since the last
+            // confirmed one, whose reply was lost, the hold is still this worker's.
             None => match self.swarm.bucket.get(&self.key)? {
-                Some(current) if current.body == tried => {
+                Some(current) if self.tried.contains(&current.body) => {
                     self.tag = current.etag;
+                    self.tried.clear();
                     self.renew()
                 }
                 _ => Ok(false),
