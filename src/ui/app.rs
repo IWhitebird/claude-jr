@@ -110,6 +110,9 @@ pub(super) struct App {
     /// ctrl+z asked for the program to be put in the background (Unix).
     pub(super) suspend: bool,
     pub(super) started: Instant,
+    /// Where /update (on a thread of its own) sends its result, and whether one is running.
+    pub(super) updates: Option<Sender<super::Msg>>,
+    pub(super) updating: bool,
     pub(super) quit_armed: Option<Instant>,
     pub(super) quit: bool,
     pub(super) cols: usize,
@@ -146,6 +149,8 @@ impl App {
             clear_screen: false,
             suspend: false,
             started: Instant::now(),
+            updates: None,
+            updating: false,
             quit_armed: None,
             quit: false,
             cols,

@@ -150,3 +150,31 @@ fn a_cloud_model_works_in_the_app_and_the_picker_stays_on_that_cloud() {
     let refused = std::fs::read_to_string(world.root.join("mock.log.invalid")).unwrap_or_default();
     assert_eq!(refused.lines().count(), 1, "nothing of the app's was refused: {refused}");
 }
+
+/// /update talks to the network in the background: while the release server
+/// is slow to answer, the app still takes keys, and the answer shows up when
+/// it comes.
+#[test]
+fn update_checks_in_the_background() {
+    let mut world = World::new("update", &[("MOCK_ROUNDS", "0")]);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    world.env = vec![("CLAUDE_JR_RELEASES".into(), format!("http://{}", server.local_addr().unwrap()))];
+    let mut app = world.start(&["-y"]);
+    app.send("/update\r");
+    // The request arrives and is left unanswered for now.
+    let (mut stream, _) = server.accept().unwrap();
+    let asked = Instant::now();
+    app.send("/cost\r");
+    app.expect("$0.0000 so far");
+    assert!(asked.elapsed() < Duration::from_secs(5), "keys waited for the update: {:?}", asked.elapsed());
+    app.send("/update\r");
+    app.expect("Already checking for updates.");
+
+    let version = env!("CARGO_PKG_VERSION");
+    let reply = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{version}", version.len());
+    stream.write_all(reply.as_bytes()).unwrap();
+    drop(stream);
+    app.expect(&format!("claude-jr {version} is the newest version."));
+    app.send(CTRL_D);
+    app.exited(0);
+}

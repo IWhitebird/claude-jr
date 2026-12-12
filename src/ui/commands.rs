@@ -221,10 +221,16 @@ impl App {
                 let report = stats::report(self.started.elapsed(), &children);
                 self.note(&report, "");
             }
-            "update" => match crate::cli::update::run() {
-                Ok(msg) => self.note(&msg, ""),
-                Err(e) => self.note(&format!("Update failed: {e}"), RED),
-            },
+            // It talks to the network, so it runs on a thread of its own.
+            "update" if self.updating => self.note("Already checking for updates.", ""),
+            "update" => {
+                let Some(tx) = self.updates.clone() else { return };
+                self.updating = true;
+                self.note("Checking for updates…", DIM);
+                std::thread::spawn(move || {
+                    let _ = tx.send(super::Msg::Updated(crate::cli::update::run()));
+                });
+            }
             "cost" => {
                 let msg = format!("${:.4} so far · {} tokens in context", self.cost, self.context);
                 self.note(&msg, "");

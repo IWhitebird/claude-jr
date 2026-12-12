@@ -45,6 +45,8 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(60);
 enum Msg {
     Agent(Event),
     Term(TermEvent),
+    /// What /update, run on a thread of its own, has to say.
+    Updated(Result<String, String>),
 }
 
 /// `bottom`: keep the input on the last rows of the screen.
@@ -55,6 +57,7 @@ pub fn run(cfg: agent::Config, bottom: bool) -> io::Result<()> {
     let providers = cfg.providers.clone();
     let (tx, rx) = mpsc::channel();
     let to_ui = tx.clone();
+    let updates = tx.clone();
     let agent = agent::spawn(cfg, move |e| {
         let _ = to_ui.send(Msg::Agent(e));
     });
@@ -70,6 +73,7 @@ pub fn run(cfg: agent::Config, bottom: bool) -> io::Result<()> {
     });
 
     let mut app = App::new(agent, model);
+    app.updates = Some(updates);
     app.effort = effort;
     app.providers = providers;
     app.header();
@@ -117,7 +121,7 @@ pub fn run(cfg: agent::Config, bottom: bool) -> io::Result<()> {
                     resized_at = Some(Instant::now());
                 }
                 Msg::Term(_) => key = true,
-                Msg::Agent(_) => {}
+                Msg::Agent(_) | Msg::Updated(_) => {}
             }
             app.handle(m);
         }

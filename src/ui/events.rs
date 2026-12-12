@@ -28,6 +28,13 @@ impl App {
                 (self.cols, self.rows) = (c as usize, r as usize);
             }
             Msg::Term(_) => {}
+            Msg::Updated(result) => {
+                self.updating = false;
+                match result {
+                    Ok(msg) => self.note(&msg, ""),
+                    Err(e) => self.note(&format!("Update failed: {e}"), RED),
+                }
+            }
         }
     }
 
