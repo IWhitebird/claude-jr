@@ -109,8 +109,12 @@ impl Shell {
     /// The same, and afterwards the folder it ended in is written to `cwd_file`
     /// (as a path this system's own programs understand), so `cd` carries over.
     pub fn reporting(&self, cmd: &str, cwd_file: &Path) -> String {
-        let file = cwd_file.display();
+        // Inside '...': PowerShell doubles a quote, sh closes, escapes and reopens.
+        let file = cwd_file.display().to_string();
         if self.powershell {
+            // It takes ‘ ’ ‚ ‛ for ' too.
+            let file: String =
+                file.chars().flat_map(|c| if "'‘’‚‛".contains(c) { vec![c, c] } else { vec![c] }).collect();
             return format!(
                 "& {{\n{cmd}\n}} 2>&1\n$rc = if ($LASTEXITCODE) {{ $LASTEXITCODE }} elseif ($?) {{ 0 }} else {{ 1 }}\n\
                  [IO.File]::WriteAllText('{file}', (Get-Location).Path)\nexit $rc"
@@ -118,6 +122,7 @@ impl Shell {
         }
         // Git's bash says /c/Users/...; -W gives the Windows form of it.
         let pwd = if cfg!(windows) { "pwd -W" } else { "pwd" };
+        let file = file.replace('\'', r"'\''");
         format!("exec 2>&1\n{{\n{cmd}\n}}\n__rc=$?\n{pwd} > '{file}'\nexit $__rc")
     }
 }
@@ -160,5 +165,26 @@ mod tests {
     fn the_shell_here_runs_a_command() {
         let out = shell().command("echo works").output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("works"));
+    }
+
+    #[test]
+    fn a_quote_in_the_cwd_file_path_is_escaped() {
+        let ps = Shell::of("powershell".into());
+        let script = ps.reporting("dir", Path::new("C:\\Users\\O'Brien\\x.cwd"));
+        assert!(script.contains("WriteAllText('C:\\Users\\O''Brien\\x.cwd', "), "{script}");
+        let script = ps.reporting("dir", Path::new("C:\\Users\\O’Brien\\x.cwd"));
+        assert!(script.contains("WriteAllText('C:\\Users\\O’’Brien\\x.cwd', "), "{script}");
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("claude-jr-o'brien-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("x.cwd");
+            let sh = Shell::of("sh".into());
+            let status = sh.command(&sh.reporting("cd /", &file)).status().unwrap();
+            let written = std::fs::read_to_string(&file);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(status.success(), "{status}");
+            assert_eq!(written.unwrap().trim(), "/");
+        }
     }
 }
