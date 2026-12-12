@@ -294,8 +294,8 @@ impl Tools {
 impl Tools {
     /// If `full` (already normalized) is inside the project by its text but
     /// really leads outside through a symlink, the real path. The deepest
-    /// existing ancestor is resolved; the part that doesn't exist yet can't
-    /// be a link.
+    /// existing ancestor is resolved; a dangling link counts as leading to
+    /// its target.
     fn escapes(&self, full: &Path) -> Option<PathBuf> {
         full.strip_prefix(&self.root).ok()?;
         let root = self.root.canonicalize().ok()?;
@@ -304,6 +304,13 @@ impl Tools {
         let real = loop {
             if let Ok(r) = existing.canonicalize() {
                 break r;
+            }
+            // A dangling link (or a loop) exists but can't be resolved: writing
+            // through it would create its target, so never count it as inside.
+            if existing.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+                let Ok(target) = existing.read_link() else { return Some(full.to_path_buf()) };
+                let target = normalize(&existing.parent()?.join(target));
+                return Some(rest.iter().rev().fold(target, |p, c| p.join(c)));
             }
             rest.push(existing.file_name()?);
             existing = existing.parent()?;
@@ -517,6 +524,11 @@ mod tests {
         // A link that stays inside the project is fine.
         assert_eq!(subject("inner/a.txt"), "inner/a.txt");
         assert_eq!(subject("fresh/a.txt"), "fresh/a.txt");
+        // A dangling link: writing through it would create its target outside.
+        std::os::unix::fs::symlink(out.join("absent"), dir.join("evil")).unwrap();
+        assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "evil" }))));
+        std::os::unix::fs::symlink(dir.join("loop"), dir.join("loop")).unwrap();
+        assert!(crate::permission::outside_project(&t.subject("write", &json!({ "path": "loop" }))));
     }
 
     #[test]
