@@ -30,6 +30,9 @@ struct State {
     dir: Option<PathBuf>,
     turn: usize,
     entries: Vec<Entry>,
+    /// Files this session left uncopied (too big, or the copy failed), so a
+    /// later change in the same turn doesn't save a changed version instead.
+    skipped: Vec<(usize, PathBuf)>,
 }
 
 /// The index is read back from disk, so it is checked before use: the target
@@ -71,7 +74,7 @@ impl Checkpoints {
                     .collect()
             })
             .unwrap_or_default();
-        *self.0.lock().unwrap() = State { dir: Some(dir), turn: 0, entries };
+        *self.0.lock().unwrap() = State { dir: Some(dir), turn: 0, entries, skipped: Vec::new() };
     }
 
     /// Forgets every checkpoint (the files stay as they are). After /compact
@@ -79,6 +82,7 @@ impl Checkpoints {
     pub fn clear(&self) {
         let mut s = self.0.lock().unwrap();
         s.entries.clear();
+        s.skipped.clear();
         if let Some(dir) = &s.dir {
             let _ = write_index(dir, &[]);
         }
@@ -93,15 +97,18 @@ impl Checkpoints {
         let mut s = self.0.lock().unwrap();
         let turn = s.turn;
         let Some(dir) = s.dir.clone() else { return };
-        if s.entries.iter().any(|e| e.turn == turn && e.path == path) {
+        if s.entries.iter().any(|e| e.turn == turn && e.path == path)
+            || s.skipped.iter().any(|(t, p)| *t == turn && p == path)
+        {
             return;
         }
         let saved = if path.exists() {
-            if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_FILE) {
-                return;
-            }
             let copy = dir.join(format!("{turn}-{}", s.entries.len()));
-            if std::fs::create_dir_all(&dir).is_err() || std::fs::copy(path, &copy).is_err() {
+            if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_FILE)
+                || std::fs::create_dir_all(&dir).is_err()
+                || std::fs::copy(path, &copy).is_err()
+            {
+                s.skipped.push((turn, path.to_path_buf()));
                 return;
             }
             Some(copy)
@@ -126,6 +133,7 @@ impl Checkpoints {
     pub fn restore_from(&self, turn: usize) -> Result<usize, (usize, String)> {
         let mut s = self.0.lock().unwrap();
         let dir = s.dir.clone().unwrap_or_default();
+        s.skipped.retain(|(t, _)| *t < turn);
         let all = std::mem::take(&mut s.entries);
         let (undo, mut keep): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| e.turn >= turn);
         let mut restored: Vec<PathBuf> = Vec::new();
@@ -372,6 +380,28 @@ mod tests {
         std::fs::File::create(&exact).unwrap().set_len(MAX_FILE).unwrap();
         cp.before_change(&exact);
         assert_eq!(index(&dir).lines().count(), 1, "exactly 10 MB is still copied");
+    }
+
+    #[test]
+    fn a_skipped_file_is_not_copied_later_in_the_same_turn() {
+        let dir = super::super::test_dir("checkpoint-skip-turn");
+        let cp = Checkpoints::default();
+        cp.open(dir.join("cp"));
+        let big = dir.join("big.bin");
+        std::fs::File::create(&big).unwrap().set_len(MAX_FILE + 1).unwrap();
+        cp.begin_turn(3);
+        cp.before_change(&big); // too big: skipped
+        std::fs::write(&big, "intermediate").unwrap();
+        cp.before_change(&big); // now small, but the turn's original was never saved
+        std::fs::write(&big, "final").unwrap();
+        assert_eq!(index(&dir), "", "the intermediate content isn't taken for the original");
+        assert_eq!(cp.restore_from(3), Ok(0));
+        assert_eq!(std::fs::read_to_string(&big).unwrap(), "final", "the file is left alone");
+
+        // After the rewind, the same turn number is a new turn: it's copied again.
+        cp.begin_turn(3);
+        cp.before_change(&big);
+        assert_eq!(index(&dir).lines().count(), 1);
     }
 
     #[test]
