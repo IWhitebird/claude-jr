@@ -53,7 +53,8 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
             while let Some(a) = it.next() {
                 if a == "--timeout" {
                     let secs = it.next().and_then(|s| s.parse::<f64>().ok()).filter(|s| *s >= 0.0);
-                    timeout = Some(Duration::from_secs_f64(secs.ok_or("--timeout needs a number of seconds")?));
+                    // Too big for a Duration (inf, 1e20): no limit.
+                    timeout = Duration::try_from_secs_f64(secs.ok_or("--timeout needs a number of seconds")?).ok();
                 } else {
                     ids.push(a.clone());
                 }

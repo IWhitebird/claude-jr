@@ -395,3 +395,14 @@ fn sandbox_error_paths() {
     assert!(exec(cmd).err.contains("needs bubblewrap"));
     assert!(e.requests().is_empty());
 }
+
+#[test]
+fn a_wait_timeout_too_big_for_a_duration_means_no_limit() {
+    let e = Env::new();
+    let id = task(&e, &["start", "-y", "--no-worktree", "add the demo file"]).out.trim().to_string();
+    for t in ["inf", "1e20"] {
+        let o = task(&e, &["wait", &id, "--timeout", t]);
+        assert_eq!(o.code, 0, "--timeout {t}: {}{}", o.out, o.err);
+        assert!(o.out.contains("\"status\":\"done\""), "{}", o.out);
+    }
+}
