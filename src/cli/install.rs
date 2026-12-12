@@ -288,12 +288,15 @@ pub fn run(args: &[String], install: bool) -> Result<String, String> {
                 // The user-wide server list is Claude Code's own file; its
                 // command line is the supported way to change it.
                 let mut cmd = std::process::Command::new("claude");
+                let mut removed = false;
                 if install {
                     // `mcp add` refuses a name it already has: take away an
                     // earlier install's entry first, so installing again
                     // changes the options. Fails harmlessly if there is none.
-                    let _ =
-                        std::process::Command::new("claude").args(["mcp", "remove", "--scope", "user", NAME]).output();
+                    removed = std::process::Command::new("claude")
+                        .args(["mcp", "remove", "--scope", "user", NAME])
+                        .output()
+                        .is_ok_and(|o| o.status.success());
                     cmd.args(["mcp", "add", "--scope", "user", NAME, "--", &command()]).args(&server_args);
                 } else {
                     cmd.args(["mcp", "remove", "--scope", "user", NAME]);
@@ -305,7 +308,16 @@ pub fn run(args: &[String], install: bool) -> Result<String, String> {
                     Ok(out) if !install => {
                         did.push(format!("{shown}: {}", String::from_utf8_lossy(&out.stderr).trim()))
                     }
-                    Ok(out) => return Err(format!("{shown} failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+                    Ok(out) => {
+                        // The earlier entry is gone; say so, or the user
+                        // would think it still works.
+                        let lost = if removed {
+                            "\nThe earlier claude-jr entry was removed; fix this and install again."
+                        } else {
+                            ""
+                        };
+                        return Err(format!("{shown} failed: {}{lost}", String::from_utf8_lossy(&out.stderr).trim()));
+                    }
                     Err(_) => did.push(format!("`claude` isn't on your PATH; run this yourself: {shown}")),
                 }
             } else if set_json_server(&base.join(".mcp.json"), install.then_some(server))? {

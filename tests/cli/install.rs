@@ -186,3 +186,20 @@ fn installing_user_wide_for_claude_code_again_replaces_the_server() {
     ok(&with_claude(&["uninstall", "claude-code", "--user"]));
     assert!(!saved.exists());
 }
+
+#[test]
+fn a_failed_user_wide_reinstall_says_the_earlier_entry_was_removed() {
+    let e = Env::new();
+    // A fake Claude Code whose `mcp add` now fails, after a remove that works.
+    let bin = e.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = "#!/bin/sh\ncase \"$2\" in\n add) echo 'unknown option' >&2; exit 1 ;;\n remove) exit 0 ;;\nesac\n";
+    std::fs::write(bin.join("claude"), script).unwrap();
+    std::fs::set_permissions(bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut cmd = e.command(&["install", "claude-code", "--user", "-y"]);
+    cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+    let o = exec(cmd);
+    assert_ne!(o.code, 0, "{}", o.out);
+    assert!(o.err.contains("unknown option"), "{}", o.err);
+    assert!(o.err.contains("earlier claude-jr entry was removed"), "{}", o.err);
+}
