@@ -251,3 +251,28 @@ fn a_worker_killed_under_an_mcp_server_is_reported_as_died() {
     let waited = mcp.json("wait_tasks", serde_json::json!({ "ids": [id], "timeout_seconds": 5 }));
     assert_eq!(waited[0]["status"], "died", "{waited}");
 }
+
+#[test]
+fn every_task_under_a_budget_joins_its_group_even_started_at_once() {
+    let e = Env::with(&[("MOCK_ROUNDS", "1")]);
+    let _git = repository(&e);
+    let mut mcp = McpClient::start(&e, &["-y", "--budget", "5"]);
+    // A first start that fails must not use up the budget for the rest.
+    let (text, failed) = mcp.tool("start_task", serde_json::json!({ "prompt": "   " }));
+    assert!(failed && text.contains("prompt"), "{text}");
+    // Several sent at once, as a client calling tools in parallel does.
+    for n in 0..4 {
+        mcp.send(&serde_json::json!({ "jsonrpc": "2.0", "id": 100 + n, "method": "tools/call",
+            "params": { "name": "start_task", "arguments": { "prompt": format!("job {n}") } } }));
+    }
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut mcp.replies, &mut line).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|err| panic!("{err}: {line:?}"));
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        ids.push(serde_json::from_str::<serde_json::Value>(text).unwrap()["id"].as_str().unwrap().to_string());
+    }
+    mcp.json("wait_tasks", serde_json::json!({ "ids": ids }));
+}

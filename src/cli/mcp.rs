@@ -78,7 +78,12 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
 }
 
 /// Serves until standard input closes.
-pub fn run(options: Options) -> Result<(), String> {
+pub fn run(mut options: Options) -> Result<(), String> {
+    // The group's budget is set up now, once, so that tasks started at once
+    // (or after one that failed) all find it.
+    if let Some(group) = &options.start.group {
+        crate::work::budget::open(group, options.start.budget.take())?;
+    }
     if crate::store::config::api_key().unwrap_or_default().is_empty()
         && task::worker_model(&options.start.pass).is_ok_and(|(_, direct)| direct)
     {
@@ -111,8 +116,8 @@ pub fn run(options: Options) -> Result<(), String> {
 }
 
 struct Server {
-    /// How tasks are started. (The budget is taken by the first, which sets
-    /// the group up; the rest join it.)
+    /// How tasks are started. (A budget's group is set up before the first,
+    /// so each joins it.)
     start: Mutex<Start>,
 }
 
@@ -163,7 +168,7 @@ impl Server {
             "start_task" => {
                 let prompt = args["prompt"].as_str().ok_or("give the task as prompt")?;
                 let start = {
-                    let mut shared = self.start.lock().unwrap();
+                    let shared = self.start.lock().unwrap();
                     let mut pass = shared.pass.clone();
                     if let Some(model) = args["model"].as_str().filter(|m| !m.trim().is_empty()) {
                         // Later on the worker's command line, so it wins.
@@ -174,7 +179,7 @@ impl Server {
                         pass,
                         worktree: shared.worktree,
                         group: shared.group.clone(),
-                        budget: shared.budget.take(),
+                        budget: None,
                     }
                 };
                 let id = task::start(&start)?;
