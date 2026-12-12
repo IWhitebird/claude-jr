@@ -119,6 +119,7 @@ impl Servers {
                 Err(_) => errors.push(format!("MCP server {name}: crashed while starting")),
             }
         }
+        make_unique(servers.local.iter_mut().flat_map(|l| l.tools.iter_mut()));
         (servers, errors)
     }
 
@@ -275,6 +276,23 @@ fn tool_id(server: &str, tool: &str) -> String {
     let mut id = format!("mcp__{}__{}", clean(server), clean(tool));
     id.truncate(64);
     id
+}
+
+/// Cleaning and the 64-character cut can give two tools the same id, which
+/// the API rejects; later ones get a _2, _3... suffix within the limit.
+fn make_unique<'a>(tools: impl Iterator<Item = &'a mut ToolInfo>) {
+    let mut taken = std::collections::HashSet::new();
+    for t in tools {
+        let base = t.full.clone();
+        let mut n = 1;
+        while !taken.insert(t.full.clone()) {
+            n += 1;
+            let suffix = format!("_{n}");
+            let mut id = base.clone();
+            id.truncate(64 - suffix.len());
+            t.full = id + &suffix;
+        }
+    }
 }
 
 /// Joins the text parts of a tools/call result.
@@ -501,6 +519,32 @@ done"#;
         assert_eq!(servers.describe(), ["demo (local, 1 tools)"]);
         let out = servers.call("mcp__demo__echo", &json!({"text": "ping"}), &AtomicBool::new(false)).unwrap();
         assert_eq!(out, "pong");
+    }
+
+    #[test]
+    fn colliding_tool_ids_are_made_unique_and_each_tool_is_callable() {
+        let cfg =
+            || ServerConfig { command: Some(bash()), args: vec!["-c".into(), SERVER.into()], ..Default::default() };
+        let configs = BTreeMap::from([("my.server".to_string(), cfg()), ("my_server".to_string(), cfg())]);
+        let (servers, errors) = Servers::start(configs);
+        assert!(errors.is_empty());
+        let names: Vec<String> = servers.local.iter().flat_map(|l| &l.tools).map(|t| t.full.clone()).collect();
+        assert_eq!(names, ["mcp__my_server__echo", "mcp__my_server__echo_2"]);
+        for name in &names {
+            assert_eq!(servers.call(name, &json!({}), &AtomicBool::new(false)).unwrap(), "pong");
+        }
+        // A long id gets its suffix within the 64-character limit.
+        let mut tools: Vec<ToolInfo> = (0..3)
+            .map(|_| ToolInfo {
+                full: tool_id("s", &"t".repeat(80)),
+                name: String::new(),
+                description: String::new(),
+                schema: json!({}),
+            })
+            .collect();
+        make_unique(tools.iter_mut());
+        assert_eq!(tools[1].full.len(), 64);
+        assert!(tools[1].full.ends_with("t_2") && tools[2].full.ends_with("t_3") && tools[0].full != tools[1].full);
     }
 
     #[test]
