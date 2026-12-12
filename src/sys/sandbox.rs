@@ -84,7 +84,7 @@ pub fn exec(cfg: &SandboxConfig) -> String {
         return "--sandbox needs Linux (it uses bubblewrap)".into();
     }
     let Ok(cwd) = std::env::current_dir() else { return "can't read the working directory".into() };
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = crate::store::config::home();
     if cwd == home || cwd == Path::new("/") {
         return "run --sandbox from a project directory, not from / or your home directory".into();
     }
