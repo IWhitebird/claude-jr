@@ -761,3 +761,28 @@ fn a_new_turn_after_a_partial_rewind_gets_its_own_checkpoints() {
         "back to how the file was when the new turn began, not the abandoned one"
     );
 }
+
+#[cfg(unix)] // file modes as Unix has them
+#[test]
+fn a_file_left_by_a_partial_rewind_is_restored_by_rewinding_further() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = tool_use("w1", "write", json!({"path": "sub/a.txt", "content": "new\n"}));
+    let b = tool_use("w2", "write", json!({"path": "b.txt", "content": "hi\n"}));
+    let replies = vec![ok(text_reply("Hello.")), ok(tools_reply(&[a, b])), ok(text_reply("Wrote them."))];
+    let mut rig = Rig::new("agent-rewind-partial-further", Mode::Bypass, replies);
+    std::fs::create_dir(rig.dir.join("sub")).unwrap();
+    rig.run(vec![Command::Send("hello".into())]);
+    rig.run(vec![Command::Send("make sub/a.txt and b.txt".into())]);
+    assert_eq!(rig.agent.messages.len(), 6);
+    let sub = rig.dir.join("sub");
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let events = rig.run(vec![Command::Rewind(Some(2))]);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(events.first(), Some(Event::Rewound { files: 1, .. })), "{:?}", errors_of(&events));
+    assert_eq!(rig.agent.messages.len(), 2);
+    assert!(sub.join("a.txt").exists());
+    // Rewinding further back tries the file left behind again.
+    let events = rig.run(vec![Command::Rewind(Some(0))]);
+    assert!(errors_of(&events).is_empty(), "{:?}", errors_of(&events));
+    assert!(!sub.join("a.txt").exists(), "the file the cut turn created is gone");
+}

@@ -88,12 +88,17 @@ impl Checkpoints {
         }
     }
 
-    /// Forgets what is left for `turn` and later (the files stay as they
-    /// are): after the conversation is cut there, those turns are gone and
-    /// their numbers will be reused by new ones.
+    /// After the conversation is cut at `turn`, those turns are gone and
+    /// their numbers will be reused by new ones. What is left for them (kept
+    /// after a failed restore) moves to just before the cut, so new turns get
+    /// their own checkpoints but a rewind further back still tries it.
     pub fn forget_from(&self, turn: usize) {
         let mut s = self.0.lock().unwrap();
-        s.entries.retain(|e| e.turn < turn);
+        // Before turn 0 there's nothing to rewind to.
+        s.entries.retain(|e| e.turn < turn || turn > 0);
+        for e in s.entries.iter_mut().filter(|e| e.turn >= turn) {
+            e.turn = turn - 1;
+        }
         s.skipped.retain(|(t, _)| *t < turn);
         if let Some(dir) = &s.dir {
             let _ = write_index(dir, &s.entries);
