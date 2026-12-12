@@ -30,6 +30,7 @@ pub static MEMORY: LazyLock<Box<RawValue>> = LazyLock::new(|| {
 });
 
 /// This project's memory file.
+#[cfg(test)]
 pub fn path() -> PathBuf {
     path_in(&std::env::current_dir().unwrap_or_default())
 }
@@ -96,12 +97,23 @@ pub fn load() -> Option<String> {
 }
 
 pub fn update(input: &Value) -> Output {
+    update_in(&std::env::current_dir().unwrap_or_default(), input)
+}
+
+fn update_in(cwd: &std::path::Path, input: &Value) -> Output {
     let note = input["note"].as_str().unwrap_or("").trim().replace('\n', " ");
     if note.is_empty() {
         return Err("the note is empty".into());
     }
-    let file = path();
-    let text = read().unwrap_or_default();
+    let file = path_in(cwd);
+    let text = match read_in(cwd) {
+        Some(text) => text,
+        // There but unreadable (not UTF-8, no permission): don't write over it.
+        None if !matches!(file.try_exists(), Ok(false)) => {
+            return Err(format!("{}: can't read the notes file; fix or remove it first", file.display()));
+        }
+        None => String::new(),
+    };
     let notes: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("- ")).collect();
 
     // Change only the note's own line: anything else the user wrote stays.
@@ -226,6 +238,12 @@ mod tests {
         let current = b"- caf\xe9 note\n"; // saved as Latin-1, not UTF-8
         std::fs::write(&file, current).unwrap();
         assert_eq!(read_in(mine), None);
+        assert_eq!(std::fs::read(&file).unwrap(), current);
+        assert!(old_dir.join("MEMORY.md").is_file());
+
+        // Adding a note doesn't write over it either.
+        let err = update_in(mine, &json!({"action": "add", "note": "x"})).unwrap_err();
+        assert!(err.contains("can't read the notes file"), "{err}");
         assert_eq!(std::fs::read(&file).unwrap(), current);
         assert!(old_dir.join("MEMORY.md").is_file());
     }
