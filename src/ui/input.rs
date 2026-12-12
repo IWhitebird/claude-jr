@@ -26,6 +26,7 @@ impl Input {
     pub fn clear(&mut self) {
         self.buf.clear();
         self.cur = 0;
+        self.stop_browsing();
     }
 
     /// Takes the text out and remembers it in history.
@@ -42,7 +43,14 @@ impl Input {
     /// Takes the text out without remembering it (for secrets).
     pub fn take_secret(&mut self) -> String {
         self.cur = 0;
+        self.stop_browsing();
         std::mem::take(&mut self.buf)
+    }
+
+    /// Leaves history browsing: the next Up starts again from the newest entry.
+    fn stop_browsing(&mut self) {
+        self.hist = self.history.len();
+        self.draft.clear();
     }
 
     /// A copy showing • for every character, with the cursor in the same place.
@@ -264,6 +272,31 @@ mod tests {
         i.down(80);
         i.down(80);
         assert_eq!(i.text(), "draft");
+    }
+
+    #[test]
+    fn clearing_while_browsing_history_keeps_new_text() {
+        for secret in [false, true] {
+            let mut i = Input::default();
+            for s in ["a", "b", "c"] {
+                i.insert(s);
+                i.take();
+            }
+            i.up(80);
+            assert_eq!(i.text(), "c");
+            if secret {
+                i.take_secret();
+            } else {
+                i.clear();
+            }
+            i.insert("new");
+            i.down(80);
+            assert_eq!(i.text(), "new", "down after clearing is not browsing");
+            i.up(80);
+            assert_eq!(i.text(), "c");
+            i.down(80);
+            assert_eq!(i.text(), "new", "the new text is the draft");
+        }
     }
 
     fn typed(s: &str) -> Input {
