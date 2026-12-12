@@ -96,15 +96,18 @@ fn run_in(
             continue;
         };
         let path = work.join(&rel);
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // A path that can't be written ("a" beside "a/b", a name the OS refuses)
+        // fails the same way for every worker: refuse it like a bad one.
+        let written = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::write(&path, text));
+        if let Err(e) = written {
+            bad.push(format!("{name} ({e})"));
+            continue;
         }
-        fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         supplied.push((rel, text.to_string()));
     }
     if !bad.is_empty() {
         // Every worker would refuse it the same way: that is its result.
-        let error = format!("the task's files must be text at paths inside its folder: {}", bad.join(", "));
+        let error = format!("the task's files must be text at writable paths inside its folder: {}", bad.join(", "));
         return finish(swarm, hold, id, json!({ "error": error }), 0.0);
     }
 

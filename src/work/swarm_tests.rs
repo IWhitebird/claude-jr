@@ -420,3 +420,17 @@ fn an_id_ending_in_the_suffix_keeps_it() {
     swarm.seed(&tasks, None).unwrap();
     assert_eq!(swarm.ids("tasks", ".json").unwrap(), ["report", "report.json"]);
 }
+
+#[test]
+fn a_task_whose_files_cant_be_written_gets_that_as_its_result() {
+    let fake = Fake::start();
+    let swarm = fake.swarm("j");
+    // "a" as a file and as a folder: no worker can ever write both.
+    let task = json!({ "id": "t", "prompt": "p", "files": { "a": "x", "a/b": "y" } });
+    let mut hold = Hold::new(&swarm, "t", "me");
+    assert!(hold.take(false).unwrap());
+    let outcome = crate::work::swarm_run::run(&swarm, &task, &mut hold, &[], &AtomicBool::new(false));
+    assert!(matches!(outcome, Ok(Outcome::Done)), "{:?}", outcome.err());
+    let result = fake.body("jobs/j/results/t.json").unwrap();
+    assert!(result["error"].as_str().unwrap().contains("a/b"), "{result}");
+}
