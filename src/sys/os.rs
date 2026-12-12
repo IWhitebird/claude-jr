@@ -114,6 +114,14 @@ pub fn keep_to_owner(file: &File, mode: u32) -> io::Result<()> {
     }
 }
 
+/// Creates `dir` (and its parents) and keeps the directory itself to its owner.
+pub fn private_dir(dir: &std::path::Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
 /// Starts `cmd` apart from us, so that a Ctrl+C meant for claude-jr doesn't
 /// reach it and it can be stopped together with everything it starts.
 /// `detached`: it also outlives the terminal it was started from.

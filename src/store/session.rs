@@ -360,9 +360,12 @@ impl Session {
     /// false if another process has it open.
     fn open(&self, system: &str) -> std::io::Result<(Arc<File>, bool)> {
         if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
+            crate::sys::os::private_dir(dir)?;
         }
-        let mut f = OpenOptions::new().create(true).read(true).append(true).open(&self.path)?;
+        let mut f = crate::sys::os::owner_only(OpenOptions::new().create(true).read(true).append(true), 0o600)
+            .open(&self.path)?;
+        // One written before files were made private.
+        let _ = crate::sys::os::keep_to_owner(&f, 0o600);
         // Empty: new, or its header couldn't be written last time.
         if f.metadata()?.len() == 0 {
             let mut line = serde_json::to_vec(&Header { system: system.to_string() })?;
@@ -507,6 +510,22 @@ mod tests {
         assert_eq!(prompts, ["first", "again"]);
         assert!(Session::load(&Pick::Named(id)).is_some(), "found by id too");
         assert!(Session::list().iter().any(|s| s.name.as_deref() == Some("my work") && s.messages == 4));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::tools::test_home();
+        let mut s = Session::new();
+        s.path.set_file_name(format!("{}-private.jsonl", stem(&s.path)));
+        let dir = s.path.parent().unwrap().to_path_buf();
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        s.save("SYSTEM", &mut [Msg::new("user", json!("secret")), Msg::new("assistant", json!("ok"))]);
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&s.path), 0o600, "the transcript");
+        assert_eq!(mode(&dir), 0o700, "the folder it is in");
     }
 
     #[test]
