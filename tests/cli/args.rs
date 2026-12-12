@@ -36,6 +36,13 @@ fn the_prompt_can_be_piped_in() {
     ok(&piped(b"caf\xe9 \xff\xfe"));
     ok(&piped(&vec![b'a'; 2_000_000]));
 
+    // Past 4 MB the rest is left out, and the prompt says so.
+    ok(&piped(&vec![b'b'; 5 * 1024 * 1024]));
+    let text = e.requests().last().unwrap()["messages"][0]["content"][0]["text"].as_str().unwrap().to_string();
+    let note = "[... standard input went on; only its first 4 MB are here]";
+    assert!(text.ends_with(note), "{}", &text[text.len() - 80..]);
+    assert_eq!(text.bytes().filter(|&b| b == b'b').count(), 4 * 1024 * 1024);
+
     // Nothing piped, or only blank space, is no prompt at all.
     let before = e.requests().len();
     for (args, stdin, want) in [

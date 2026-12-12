@@ -200,8 +200,17 @@ fn with_piped(prompt: String) -> String {
 fn piped() -> Result<String, String> {
     use std::io::{IsTerminal, Read};
     let mut bytes = Vec::new();
-    if std::io::stdin().is_terminal() || std::io::stdin().read_to_end(&mut bytes).is_err() || bytes.is_empty() {
+    if std::io::stdin().is_terminal()
+        || std::io::stdin().lock().take(MAX_PIPED as u64 + 1).read_to_end(&mut bytes).is_err()
+        || bytes.is_empty()
+    {
         return Err("-p needs a value".into());
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let cut = bytes.len() > MAX_PIPED;
+    bytes.truncate(MAX_PIPED);
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if cut {
+        text.push_str("\n[... standard input went on; only its first 4 MB are here]");
+    }
+    Ok(text)
 }
