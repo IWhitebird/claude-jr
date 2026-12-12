@@ -124,8 +124,8 @@ fn store(path: &Path) -> Result<PathBuf, String> {
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("img").to_ascii_lowercase();
     let copy = store_dir().join(format!("{:016x}-{size}.{ext}", h.finish()));
+    crate::sys::os::private_dir(&store_dir()).map_err(|e| e.to_string())?;
     if !copy.exists() {
-        std::fs::create_dir_all(store_dir()).map_err(|e| e.to_string())?;
         std::fs::copy(path, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
     }
     Ok(copy)
@@ -256,7 +256,7 @@ fn from_clipboard() -> Result<PathBuf, String> {
         // A PNG starts with these 8 bytes; anything else isn't an image.
         if out.status.success() && out.stdout.starts_with(b"\x89PNG\r\n\x1a\n") {
             let dir = crate::store::config::data_dir().join("images");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            crate::sys::os::private_dir(&dir).map_err(|e| e.to_string())?;
             let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
             let path = dir.join(format!("paste-{ms}.png"));
             std::fs::write(&path, out.stdout).map_err(|e| e.to_string())?;
@@ -353,6 +353,12 @@ mod tests {
         let stored = PathBuf::from(data.strip_prefix("@@claude-jr-image:").unwrap().strip_suffix("@@").unwrap());
         assert_eq!(stored.parent().unwrap(), store_dir());
         assert!(stored.to_string_lossy().ends_with("-10.png"), "named by hash and size: {}", stored.display());
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(store_dir()).unwrap().permissions()) & 0o777,
+            0o700,
+            "only the owner can list or read stored images"
+        );
         // The conversation keeps working if the original is edited or removed.
         std::fs::write(&a, b"changed").unwrap();
         assert_eq!(std::fs::read(&stored).unwrap(), b"same bytes");
