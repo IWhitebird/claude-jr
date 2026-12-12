@@ -5,15 +5,21 @@
 // `cargo test; rm -rf ~`. For the write and edit tools, a bare rule only covers
 // files inside the project; outside files need a rule that names them.
 
-/// True for a file subject outside the project (absolute or `..`-relative).
+/// True for a file subject outside the project (absolute, `..`-relative, or
+/// with a drive letter: on Windows "D:x" is relative to that drive's current
+/// directory, and Path::is_absolute says false for it).
 pub fn outside_project(subject: &str) -> bool {
-    subject.starts_with(['/', '\\']) || subject.starts_with("..") || std::path::Path::new(subject).is_absolute()
+    let b = subject.as_bytes();
+    subject.starts_with(['/', '\\'])
+        || subject.starts_with("..")
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        || std::path::Path::new(subject).is_absolute()
 }
 
 /// True for files an edit must never get through on trust: git internals
 /// (hooks, config), and the agent's own settings and MCP server config.
 pub fn sensitive(subject: &str) -> bool {
-    subject.split(['/', '\\']).any(|c| {
+    subject.split(['/', '\\', ':']).any(|c| {
         let c = c.to_ascii_lowercase();
         matches!(c.as_str(), ".git" | ".claude" | ".mcp.json" | ".claude-jr.json")
     })
@@ -135,6 +141,19 @@ mod tests {
         assert!(r.allows("edit", "/etc/hosts"));
         assert!(!r.allows("edit", "/etc/passwd"));
         assert_eq!(Rules::always("edit", "src/a.rs"), "edit");
+    }
+
+    /// On Windows "D:evil.ps1" is relative to that drive's current directory,
+    /// not the project, though Path::is_absolute says false. The subject text
+    /// is the same on every system, so this is checked on Linux too.
+    #[test]
+    fn drive_relative_paths_are_outside() {
+        for p in ["C:Users\\me\\x.txt", "D:evil.ps1", "c:.git\\hooks\\pre-commit", "C:"] {
+            assert!(outside_project(p), "{p}");
+            assert!(!Rules::new(vec!["write".into(), "edit".into()]).allows("write", p), "{p}");
+        }
+        assert!(sensitive("C:.git\\hooks\\pre-commit"));
+        assert!(!outside_project("src/a:b.rs"));
     }
 
     #[test]
