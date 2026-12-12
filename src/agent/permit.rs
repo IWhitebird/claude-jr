@@ -147,8 +147,11 @@ impl Core {
 
     /// Asks a small model whether an action fits the user's request.
     fn review(&self, ctx: &Ctx, name: &str, subject: &str) -> Verdict {
+        // The reviewer must see the whole action: one too long to show in full is the user's call.
+        if subject.chars().count() > 4000 {
+            return Verdict::Unsure;
+        }
         let request = self.request.lock().unwrap().clone();
-        let subject: String = subject.chars().take(4000).collect();
         let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
         let prompt = format!(
             "The user asked:\n<request>\n{request}\n</request>\n\nThe agent wants to run this ({name}):\n\
@@ -349,6 +352,14 @@ mod tests {
         r.answers.lock().unwrap().push_back(Answer::Yes);
         assert_eq!(check(&r, "bash", bash("ls")), Ok(()));
         assert_eq!(asks(&r), ["bash(label)"]);
+    }
+
+    #[test]
+    fn auto_mode_does_not_let_the_reviewer_allow_what_it_cannot_see_in_full() {
+        let r = rig("permit-auto-long", Mode::Auto, false, &[], vec![ok(text_reply("ALLOW"))]);
+        let long = format!("echo '{}'; rm -rf ~", "a".repeat(5000));
+        assert_eq!(check(&r, "bash", bash(&long)), Err(NOBODY.into()));
+        assert!(r.bodies().is_empty(), "too long to review: not sent to the reviewer");
     }
 
     #[test]
