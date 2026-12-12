@@ -279,10 +279,16 @@ fn tool_id(server: &str, tool: &str) -> String {
 }
 
 /// Cleaning and the 64-character cut can give two tools the same id, which
-/// the API rejects; later ones get a _2, _3... suffix within the limit.
+/// the API rejects; later ones get a _2, _3... suffix within the limit. Every
+/// tool's own id is reserved first, so a suffix never lands on another tool's.
 fn make_unique<'a>(tools: impl Iterator<Item = &'a mut ToolInfo>) {
-    let mut taken = std::collections::HashSet::new();
+    let tools: Vec<_> = tools.collect();
+    let mut taken: std::collections::HashSet<String> = tools.iter().map(|t| t.full.clone()).collect();
+    let mut kept = std::collections::HashSet::new();
     for t in tools {
+        if kept.insert(t.full.clone()) {
+            continue;
+        }
         let base = t.full.clone();
         let mut n = 1;
         while !taken.insert(t.full.clone()) {
@@ -545,6 +551,20 @@ done"#;
         make_unique(tools.iter_mut());
         assert_eq!(tools[1].full.len(), 64);
         assert!(tools[1].full.ends_with("t_2") && tools[2].full.ends_with("t_3") && tools[0].full != tools[1].full);
+    }
+
+    #[test]
+    fn a_renamed_duplicate_never_takes_another_tools_natural_id() {
+        let info = |server: &str, tool: &str| ToolInfo {
+            full: tool_id(server, tool),
+            name: tool.to_string(),
+            description: String::new(),
+            schema: json!({}),
+        };
+        let mut tools = [info("my.server", "echo"), info("my_server", "echo"), info("my_server", "echo_2")];
+        make_unique(tools.iter_mut());
+        let names: Vec<&str> = tools.iter().map(|t| t.full.as_str()).collect();
+        assert_eq!(names, ["mcp__my_server__echo", "mcp__my_server__echo_3", "mcp__my_server__echo_2"]);
     }
 
     #[test]
