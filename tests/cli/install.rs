@@ -131,7 +131,8 @@ fn installing_for_cursor_codex_and_user_wide() {
     let o = with_claude(&["install", "claude-code", "--user", "-y"]);
     ok(&o);
     let ran = std::fs::read_to_string(&said).unwrap();
-    assert!(ran.starts_with("mcp add --scope user claude-jr -- ") && ran.trim_end().ends_with(" mcp -y"), "{ran}");
+    assert!(ran.starts_with("mcp remove --scope user claude-jr\nmcp add --scope user claude-jr -- "), "{ran}");
+    assert!(ran.trim_end().ends_with(" mcp -y"), "{ran}");
     assert!(e.home.join(".claude/skills/claude-jr/SKILL.md").exists(), "the skill is in the home folder");
     assert!(!e.proj.join(".mcp.json").exists(), "nothing was written in the project");
     ok(&with_claude(&["uninstall", "claude-code", "--user"]));
@@ -155,4 +156,33 @@ fn installing_for_cursor_codex_and_user_wide() {
         assert!(o.err.contains(want), "{args:?}: {}", o.err);
     }
     assert!(e.run(&["install", "--help"]).out.contains("claude-code, cursor or codex"));
+}
+
+#[test]
+fn installing_user_wide_for_claude_code_again_replaces_the_server() {
+    let e = Env::new();
+    // A fake Claude Code that, like the real one, refuses to add a name it already has.
+    let bin = e.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let saved = e.root.join("claude-server.txt");
+    let s = saved.display();
+    let script = format!(
+        "#!/bin/sh\ncase \"$2\" in\n\
+         add) if [ -e '{s}' ]; then echo 'MCP server claude-jr already exists in user config' >&2; exit 1; fi; echo \"$@\" > '{s}' ;;\n\
+         remove) if [ -e '{s}' ]; then rm '{s}'; else echo 'No MCP server named claude-jr' >&2; exit 1; fi ;;\n\
+         esac\n"
+    );
+    std::fs::write(bin.join("claude"), script).unwrap();
+    std::fs::set_permissions(bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let with_claude = |args: &[&str]| {
+        let mut cmd = e.command(args);
+        cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+        exec(cmd)
+    };
+    ok(&with_claude(&["install", "claude-code", "--user", "-y"]));
+    ok(&with_claude(&["install", "claude-code", "--user", "-y", "-m", "claude-haiku-5-5"]));
+    let server = std::fs::read_to_string(&saved).unwrap();
+    assert!(server.trim_end().ends_with(" mcp -y -m claude-haiku-5-5"), "{server}");
+    ok(&with_claude(&["uninstall", "claude-code", "--user"]));
+    assert!(!saved.exists());
 }

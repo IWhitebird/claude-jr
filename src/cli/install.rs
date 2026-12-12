@@ -286,6 +286,11 @@ pub fn run(args: &[String], install: bool) -> Result<String, String> {
                 // command line is the supported way to change it.
                 let mut cmd = std::process::Command::new("claude");
                 if install {
+                    // `mcp add` refuses a name it already has: take away an
+                    // earlier install's entry first, so installing again
+                    // changes the options. Fails harmlessly if there is none.
+                    let _ =
+                        std::process::Command::new("claude").args(["mcp", "remove", "--scope", "user", NAME]).output();
                     cmd.args(["mcp", "add", "--scope", "user", NAME, "--", &command()]).args(&server_args);
                 } else {
                     cmd.args(["mcp", "remove", "--scope", "user", NAME]);
