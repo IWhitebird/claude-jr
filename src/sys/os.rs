@@ -204,9 +204,10 @@ pub fn kill_tree(pid: u32) {
 pub fn host_name() -> String {
     #[cfg(unix)]
     let found = std::env::var("HOSTNAME").ok().or_else(|| {
-        ["/proc/sys/kernel/hostname", "/etc/hostname"].iter().find_map(|p| std::fs::read_to_string(p).ok()).or_else(
-            || Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()),
-        )
+        ["/proc/sys/kernel/hostname", "/etc/hostname"]
+            .iter()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+            .or_else(|| Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()))
     });
     #[cfg(windows)]
     let found = std::env::var("COMPUTERNAME").ok();

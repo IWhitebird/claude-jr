@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 
 /// Seconds a hold lasts without renewal, unless CLAUDE_JR_SWARM_LEASE says.
 const LEASE: f64 = 60.0;
+/// The longest a hold or a run may be told to last: a day. (A number too
+/// large to be a length of time would stop the program.)
+pub const MAX_SECS: f64 = 86_400.0;
 /// The most often the bucket is listed, per process.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// How often the budget is read again.
@@ -39,7 +42,7 @@ pub struct Swarm {
 impl Swarm {
     pub fn new(bucket: Bucket, job: &str) -> Swarm {
         let lease = std::env::var("CLAUDE_JR_SWARM_LEASE").ok().and_then(|s| s.trim().parse::<f64>().ok());
-        Swarm { bucket, job: job.into(), lease: lease.filter(|l| *l > 0.0).unwrap_or(LEASE) }
+        Swarm { bucket, job: job.into(), lease: lease.filter(|l| *l > 0.0).unwrap_or(LEASE).min(MAX_SECS) }
     }
 
     pub fn key(&self, rest: &str) -> String {

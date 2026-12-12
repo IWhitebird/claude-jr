@@ -51,6 +51,11 @@ fn tail(text: &str, chars: usize) -> String {
     text.chars().skip(n.saturating_sub(chars)).collect()
 }
 
+/// How long the task's run may take: its own "timeout" in seconds, within reason.
+fn run_limit(task: &Value) -> f64 {
+    task["timeout"].as_f64().filter(|t| *t > 0.0).unwrap_or(TIMEOUT).min(super::swarm::MAX_SECS)
+}
+
 /// Runs `task` while `hold` is held, with `pass` handed on to the run.
 pub fn run(
     swarm: &Swarm,
@@ -127,7 +132,7 @@ fn run_in(
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start the run: {e}"))?;
     os::hold(&child);
     let pid = child.id();
-    let limit = Duration::from_secs_f64(task["timeout"].as_f64().filter(|t| *t > 0.0).unwrap_or(TIMEOUT));
+    let limit = Duration::from_secs_f64(run_limit(task));
     let renew_every = Duration::from_secs_f64(swarm.lease / 3.0);
     let mut next_renewal = Instant::now() + renew_every;
     let mut timed_out = false;
@@ -236,5 +241,11 @@ mod tests {
         }
         assert_eq!(tail("abcdef", 3), "def");
         assert_eq!(tail("ab", 3), "ab");
+        // A timeout from the bucket that is no sane length of time must not stop the worker.
+        assert_eq!(run_limit(&json!({ "timeout": 1e300 })), 86_400.0);
+        assert_eq!(run_limit(&json!({ "timeout": 30 })), 30.0);
+        assert_eq!(run_limit(&json!({ "timeout": -5 })), TIMEOUT);
+        assert_eq!(run_limit(&json!({})), TIMEOUT);
+        let _ = Duration::from_secs_f64(run_limit(&json!({ "timeout": 1e300 })));
     }
 }

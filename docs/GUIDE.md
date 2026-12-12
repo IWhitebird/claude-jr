@@ -417,7 +417,11 @@ coordinator: only a storage bucket (S3, or anything that speaks it). A worker
 takes a task nobody holds, runs it as `claudejr -p` in a fresh folder holding
 the task's files, uploads what it made, and writes the result back. A worker
 that dies stops renewing its hold, and after a minute another takes the task
-over. Each task is run once and has one result.
+over and runs it again. Each task ends with exactly one result. The store has
+to support conditional writes (`If-None-Match` and `If-Match` on PUT).
+
+Whoever can write to the bucket decides what the workers run, and with `-y`
+they run it without asking: use a bucket only you control.
 
 ```sh
 export CLAUDE_JR_SWARM_S3=https://s3.us-east-1.amazonaws.com CLAUDE_JR_SWARM_BUCKET=my-bucket

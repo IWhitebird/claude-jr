@@ -126,7 +126,7 @@ impl Bucket {
         let headers: &[(&str, &str)] = match cond {
             Cond::Any => &[],
             Cond::Absent => &[("if-none-match", "*")],
-            Cond::Match(ref tag) => &[("if-match", tag)],
+            Cond::Match(tag) => &[("if-match", tag)],
         };
         let (status, h, data) = self.call("PUT", key, "", body, headers)?;
         match status {

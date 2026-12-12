@@ -356,9 +356,8 @@ fn workers_run_every_task_once_and_take_over_a_dead_ones() {
         finish(swarm, hold, id, json!({ "ok": true }), 0.01)
     };
     let stop = AtomicBool::new(false);
-    let figures = at_once(3, |i| {
-        Worker::new(&swarm, Options { slots: 4, name: format!("w{i}") }, &stop, runner).work()
-    });
+    let figures =
+        at_once(3, |i| Worker::new(&swarm, Options { slots: 4, name: format!("w{i}") }, &stop, runner).work());
     let runs = lock(&runs);
     assert_eq!(runs.len(), 30);
     assert!(runs.values().all(|n| *n == 1), "{runs:?}");
