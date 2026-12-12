@@ -54,9 +54,12 @@ fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars>) {
             }
         }
         Some(']' | 'P' | 'X' | '^' | '_') => {
-            while let Some(c) = chars.next() {
-                if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                    break;
+            // Any ESC ends it, left for the caller (ESC \ is the usual end; another
+            // ESC starts the next sequence), as do CAN and SUB, so one left open
+            // doesn't hide the rest.
+            while let Some(c) = chars.next_if(|&c| c != '\x1b') {
+                if matches!(c, '\x07' | '\x18' | '\x1a') {
+                    return;
                 }
             }
         }
@@ -89,5 +92,9 @@ mod tests {
         // A sequence cut off at the end, as the cap can leave one.
         assert_eq!(plain("ok\x1b[3"), "ok");
         assert_eq!(plain("ok\x1b"), "ok");
+        // A string left open ends at the next escape, CAN or SUB, not at the end of the output.
+        assert_eq!(plain("a\x1b]0;tit\nb\x1b[31mc\x1b[0m"), "ac");
+        assert_eq!(plain("a\x1b]8;;http://x\x1b]8;;\x1b\\b"), "ab");
+        assert_eq!(plain("a\x1bPq\x18b\x1b_x\x1ac\n"), "abc\n");
     }
 }

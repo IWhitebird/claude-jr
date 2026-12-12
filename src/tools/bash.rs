@@ -130,7 +130,7 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
     if !pipe_closed {
         let _ = done.recv_timeout(Duration::from_millis(300));
     }
-    let mut text = super::plain::plain(&out.lock().unwrap().text());
+    let mut text = out.lock().unwrap().text();
 
     if let Some(cwd_file) = cwd_file {
         let dir = std::fs::read_to_string(&cwd_file).unwrap_or_default();
@@ -491,8 +491,10 @@ impl Capped {
         }
     }
 
+    /// Both ends made plain apart, so a sequence the cut leaves open can't
+    /// swallow the marker or the tail.
     fn text(&mut self) -> String {
-        let mut s = String::from_utf8_lossy(&self.head).into_owned();
+        let mut s = super::plain::plain(&String::from_utf8_lossy(&self.head));
         let omitted = self.total - self.head.len() - self.tail.len();
         if omitted > 0 {
             let _ = write!(
@@ -500,7 +502,7 @@ impl Capped {
                 "\n\n... [{omitted} bytes omitted here; filter the command or send its output to a file to see them] ...\n\n"
             );
         }
-        s.push_str(&String::from_utf8_lossy(self.tail.make_contiguous()));
+        s.push_str(&super::plain::plain(&String::from_utf8_lossy(self.tail.make_contiguous())));
         s
     }
 }
@@ -770,6 +772,13 @@ mod tests {
         assert_eq!(
             one_big.text(),
             "01\n\n... [6 bytes omitted here; filter the command or send its output to a file to see them] ...\n\n89"
+        );
+        // A string the head cut leaves open does not swallow the marker or the tail.
+        let mut osc = Capped::new(8);
+        osc.push(b"a\x1b]0;ttttttttttfail");
+        assert_eq!(
+            osc.text(),
+            "a\n\n... [11 bytes omitted here; filter the command or send its output to a file to see them] ...\n\nfail"
         );
     }
 
