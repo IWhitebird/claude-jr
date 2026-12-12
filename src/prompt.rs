@@ -134,8 +134,14 @@ fn remember_in(dir: &Path, note: &str) -> std::io::Result<PathBuf> {
 }
 
 fn git_status(cwd: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["--no-optional-locks", "status", "--short", "--branch"])
+    git_status_via("git", cwd)
+}
+
+fn git_status_via(git: &str, cwd: &Path) -> Option<String> {
+    // The env var rather than --no-optional-locks: git before 2.15 rejects that option.
+    let out = Command::new(git)
+        .args(["status", "--short", "--branch"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .current_dir(cwd)
         .output()
         .ok()?;
@@ -220,6 +226,22 @@ mod tests {
         let before = std::fs::read(dir.join(".git/index")).unwrap();
         assert!(git_status(&dir).is_some());
         assert!(std::fs::read(dir.join(".git/index")).unwrap() == before, "git status rewrote the index");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_status_works_with_git_older_than_2_15() {
+        use std::os::unix::fs::PermissionsExt;
+        // Old git exits 129 on a global option it doesn't know, like --no-optional-locks.
+        let dir = crate::tools::test_dir("prompt-old-git");
+        let fake = dir.join("old-git");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\ncase \"$1\" in --*) echo \"Unknown option: $1\" >&2; exit 129;; esac\necho \"## main locks=$GIT_OPTIONAL_LOCKS\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(git_status_via(fake.to_str().unwrap(), &dir).as_deref(), Some("## main locks=0\n"));
     }
 
     #[test]
