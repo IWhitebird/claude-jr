@@ -422,3 +422,29 @@ fn a_task_is_refused_in_a_directory_whose_name_is_not_utf8() {
     let tasks = e.data.join("claude-jr/tasks");
     assert_eq!(std::fs::read_dir(&tasks).map_or(0, |d| d.count()), 0);
 }
+
+#[test]
+fn a_task_stopped_while_it_starts_asks_the_model_nothing() {
+    let e = Env::new();
+    // An MCP server slow to start keeps the agent in its startup.
+    let script = e.root.join("echo_server.py");
+    std::fs::write(&script, MCP_ECHO).unwrap();
+    let slow = format!("sleep 2; exec python3 -I {}", script.display());
+    e.write_config(
+        &serde_json::json!({ "mcp_servers": { "slow": { "command": "sh", "args": ["-c", slow] } } }).to_string(),
+    );
+    let dir = e.root.join("task");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cmd = e.command(&["-p", "do the demo", "-y", "--output-format", "json"]);
+    cmd.env("CLAUDE_JR_TASK", &dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = cmd.spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(!o.status.success(), "{out}");
+    let r: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_else(|err| panic!("{err}: {out}"));
+    assert_eq!(r["cancelled"], true, "{r:#}");
+    assert_eq!(r["error"], "cancelled", "{r:#}");
+    assert!(e.requests().is_empty(), "the model was asked: {}", e.requests_text());
+}

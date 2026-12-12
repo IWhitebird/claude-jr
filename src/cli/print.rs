@@ -76,8 +76,8 @@ pub fn run(cfg: agent::Config, prompt: String, options: Options) -> Result<bool,
         note!("{msg}");
         report.error = Some(msg);
     } else {
-        let sent = agent.commands.send(Command::Send(prompt.clone())).is_ok();
-        report.ok = sent && print_events(rx, &mut report, &options, &agent.cancel, &mut log);
+        let send = || agent.commands.send(Command::Send(prompt.clone())).is_ok();
+        report.ok = print_events(rx, &mut report, &options, &agent.cancel, &mut log, send);
     }
     report.duration_ms = start.elapsed().as_millis() as u64;
     if let Some((cpu, peak)) = crate::sys::os::own_usage() {
@@ -174,12 +174,21 @@ fn print_events(
     options: &Options,
     cancel: &AtomicBool,
     log: &mut Log,
+    send: impl FnOnce() -> bool,
 ) -> bool {
+    // The prompt goes in once the agent has started: a turn clears `cancel`
+    // as it begins, so a stop that came during startup would be lost.
+    let mut send = Some(send);
     // (Not locked: in stream mode the log writes to stdout too.)
     let mut out = std::io::stdout();
     // Whether stdout / stderr were left in the middle of a line.
     let (mut mid_out, mut mid_err) = (false, false);
     for ev in events {
+        // One that comes after the prompt was sent but before the turn began is
+        // given to the turn again here.
+        if options.stopped.load(Ordering::Relaxed) {
+            cancel.store(true, Ordering::Relaxed);
+        }
         log.see(&ev);
         match ev {
             // With JSON output the reply goes to stderr as it comes, like the
@@ -277,7 +286,16 @@ fn print_events(
                     cancel.store(true, Ordering::Relaxed);
                 }
             }
-            Event::Ready { .. } | Event::ToolStart(_) | Event::ToolInput(_) | Event::Activity(_) | Event::Step(_) => {}
+            Event::Ready { .. } => {
+                if options.stopped.load(Ordering::Relaxed) {
+                    report.error.get_or_insert("cancelled".into());
+                    return false;
+                }
+                if !send.take().is_some_and(|send| send()) {
+                    return false;
+                }
+            }
+            Event::ToolStart(_) | Event::ToolInput(_) | Event::Activity(_) | Event::Step(_) => {}
         }
     }
     false
