@@ -73,7 +73,9 @@ impl Bucket {
         Bucket { endpoint, name: name.into(), keys, http, requests: AtomicU64::new(0) }
     }
 
-    /// One request; tried again once if the connection fails.
+    /// One request; tried again once if the connection fails, unless it is a
+    /// conditional write: that may have landed with only its reply lost, and
+    /// sent again it would fail its own condition and read as a lost race.
     fn call(
         &self,
         method: &str,
@@ -91,8 +93,9 @@ impl Bucket {
         }
         let digest = hash(body).map_err(|e| e.to_string())?;
         self.requests.fetch_add(1, Ordering::Relaxed);
+        let conditional = headers.iter().any(|(n, _)| n.starts_with("if-"));
         let mut last = String::new();
-        for _ in 0..2 {
+        for _ in 0..if conditional { 1 } else { 2 } {
             let signed = self.keys.sign_as("s3", method, &url, &digest, SystemTime::now());
             let mut req = ureq::http::Request::builder().method(method).uri(&url);
             for (name, value) in headers.iter().copied().chain(signed.iter().map(|(n, v)| (*n, v.as_str()))) {
@@ -321,5 +324,57 @@ mod tests {
         assert_eq!(tag(page, "IsTruncated"), Some("true"));
         assert_eq!(tag(page, "NextContinuationToken"), Some("t+1/="));
         assert!(contents("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>").is_empty());
+    }
+
+    /// A store that takes each request in full, applies it, and drops the
+    /// first connection without a reply; later ones get `status`.
+    fn dropping_store(status: u16) -> (String, std::sync::Arc<AtomicU64>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(AtomicU64::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((_, v)) = h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")) {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\netag: \"v9\"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    );
+                    let _ = conn.write_all(reply.as_bytes());
+                }
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn a_conditional_write_whose_reply_is_lost_is_not_sent_again() {
+        let keys = || Keys { id: "AKID".into(), secret: "secret".into(), session: None, region: "us-east-1".into() };
+        // The write landed but its reply was lost: sending it again would get
+        // 412 and read as someone else having written first.
+        for cond in [Cond::Match("\"v7\""), Cond::Absent] {
+            let (url, seen) = dropping_store(412);
+            let bucket = Bucket::new(&url, "bucket", keys());
+            assert!(bucket.put("jobs/j/budget.json", b"{}", cond).is_err());
+            assert_eq!(seen.load(Ordering::SeqCst), 1);
+        }
+        // An unconditional write, like a read, is safe to send again.
+        let (url, seen) = dropping_store(200);
+        let bucket = Bucket::new(&url, "bucket", keys());
+        assert_eq!(bucket.put("k", b"{}", Cond::Any).unwrap().as_deref(), Some("\"v9\""));
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
     }
 }

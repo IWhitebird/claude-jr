@@ -22,6 +22,8 @@ struct Store {
     ahead: f64,
     /// How many listing pages were asked for.
     pages: u64,
+    /// How many writes to apply and then hang up on without a reply.
+    drop_replies: u64,
 }
 
 struct Fake {
@@ -195,6 +197,10 @@ fn serve(mut conn: TcpStream, store: &Mutex<Store>) {
         },
         _ => (405, vec![], vec![]),
     };
+    if method == "PUT" && status == 200 && s.drop_replies > 0 {
+        s.drop_replies -= 1;
+        return; // applied, but the reply is lost
+    }
     drop(s);
     extra.push(("date".into(), http_date(clock)));
     let mut reply = format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n", out.len());
@@ -260,6 +266,21 @@ fn a_hold_is_renewed_and_noticed_once_lost() {
     assert!(!mine.renew().unwrap(), "and stays lost");
     assert!(other.renew().unwrap());
     assert_eq!(fake.body("jobs/j/claims/t").unwrap()["worker"], "other");
+}
+
+#[test]
+fn a_renewal_whose_reply_was_lost_is_not_taken_for_a_lost_hold() {
+    let fake = Fake::start();
+    let swarm = fake.swarm("j");
+    let mut mine = Hold::new(&swarm, "t", "me");
+    assert!(mine.take(false).unwrap());
+    // The renewal lands but its reply doesn't come back: an error, not "lost".
+    lock(&fake.store).drop_replies = 1;
+    assert!(mine.renew().is_err());
+    // The next one finds the claim is still its own and renews it.
+    assert!(mine.renew().unwrap());
+    assert!(mine.renew().unwrap());
+    assert_eq!(fake.body("jobs/j/claims/t").unwrap()["worker"], "me");
 }
 
 #[test]

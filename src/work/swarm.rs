@@ -144,13 +144,15 @@ pub struct Hold<'a> {
     key: String,
     pub worker: String,
     tag: String,
+    /// The last renewal sent, in case it landed and only its reply was lost.
+    tried: Vec<u8>,
     pub took_over: bool,
 }
 
 impl<'a> Hold<'a> {
     pub fn new(swarm: &'a Swarm, task: &str, worker: &str) -> Hold<'a> {
         let key = swarm.key(&format!("claims/{task}"));
-        Hold { swarm, key, worker: worker.into(), tag: String::new(), took_over: false }
+        Hold { swarm, key, worker: worker.into(), tag: String::new(), tried: Vec::new(), took_over: false }
     }
 
     fn body(&self) -> Vec<u8> {
@@ -196,12 +198,22 @@ impl<'a> Hold<'a> {
     /// Writes the hold again. False if it was lost: someone took it over,
     /// this worker was too slow to renew.
     pub fn renew(&mut self) -> Result<bool, String> {
-        match self.swarm.bucket.put(&self.key, &self.body(), Cond::Match(&self.tag))? {
+        let body = self.body();
+        let tried = std::mem::replace(&mut self.tried, body.clone());
+        match self.swarm.bucket.put(&self.key, &body, Cond::Match(&self.tag))? {
             Some(tag) => {
                 self.tag = tag;
                 Ok(true)
             }
-            None => Ok(false),
+            // Changed since; but if what is there is the last renewal, whose
+            // reply was lost, the hold is still this worker's.
+            None => match self.swarm.bucket.get(&self.key)? {
+                Some(current) if current.body == tried => {
+                    self.tag = current.etag;
+                    self.renew()
+                }
+                _ => Ok(false),
+            },
         }
     }
 }
