@@ -323,7 +323,14 @@ pub fn read(r: impl BufRead, cancel: &AtomicBool, silence: Duration, on: &mut im
                 on(Chunk::BlockEnd);
             }
             // Which call this piece belongs to; servers that send whole calls may leave it out.
-            let at = call["index"].as_u64().map_or(calls.len().saturating_sub(1).max(i), |n| n as usize);
+            // Without it, a new id, or a name when the last call has one, opens a new call.
+            let id = call["id"].as_str().filter(|id| !id.is_empty());
+            let opens = calls.last().is_some_and(|last| match id {
+                Some(id) => !last.id.is_empty() && last.id != id,
+                None => !last.name.is_empty() && call["function"]["name"].as_str().is_some_and(|n| !n.is_empty()),
+            });
+            let next = if opens { calls.len() } else { calls.len().saturating_sub(1).max(i) };
+            let at = call["index"].as_u64().map_or(next, |n| n as usize);
             // Room is made for every call up to this one: a server that
             // numbers a call in the millions would have us set aside gigabytes.
             if at >= MAX_CALLS {

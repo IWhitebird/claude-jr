@@ -456,6 +456,30 @@ fn odd_servers_are_understood() {
     );
     assert_eq!((reply.content[1]["id"].as_str(), &reply.content[1]["input"]), (Some("call_1"), &json!({})));
 
+    // Whole calls with no index, one per event, stay apart.
+    let stream = lines(&[
+        delta(
+            json!({ "tool_calls": [{ "id": "a", "function": { "name": "bash", "arguments": "{\"command\":\"ls\"}" } }] }),
+            None,
+        ),
+        delta(
+            json!({ "tool_calls": [{ "id": "b", "function": { "name": "read", "arguments": "{\"path\":\"x\"}" } }] }),
+            None,
+        ),
+        delta(json!({ "tool_calls": [{ "function": { "name": "grep", "arguments": "{}" } }] }), Some("tool_calls")),
+    ]);
+    let content = parse(&stream).0.unwrap().content;
+    let got: Vec<_> =
+        content.iter().map(|c| (c["id"].as_str().unwrap(), c["name"].as_str().unwrap(), c["input"].clone())).collect();
+    assert_eq!(
+        got,
+        [
+            ("a", "bash", json!({ "command": "ls" })),
+            ("b", "read", json!({ "path": "x" })),
+            ("call_2", "grep", json!({}))
+        ]
+    );
+
     // Input that isn't JSON goes back to the model to try again.
     let stream = lines(&[delta(
         json!({ "tool_calls": [{ "index": 0, "id": "x", "function": { "name": "bash", "arguments": "{oops" } }] }),
