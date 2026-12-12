@@ -73,9 +73,10 @@ impl Bucket {
         Bucket { endpoint, name: name.into(), keys, http, requests: AtomicU64::new(0) }
     }
 
-    /// One request; tried again once if the connection fails, unless it is a
-    /// conditional write: that may have landed with only its reply lost, and
-    /// sent again it would fail its own condition and read as a lost race.
+    /// One request; tried again once if the connection fails. A conditional
+    /// write is tried again only if it never left (see `unsent`): one that may
+    /// have landed with only its reply lost would, sent again, fail its own
+    /// condition and read as a lost race.
     fn call(
         &self,
         method: &str,
@@ -95,7 +96,7 @@ impl Bucket {
         self.requests.fetch_add(1, Ordering::Relaxed);
         let conditional = headers.iter().any(|(n, _)| n.starts_with("if-"));
         let mut last = String::new();
-        for _ in 0..if conditional { 1 } else { 2 } {
+        for attempt in 0..2 {
             let signed = self.keys.sign_as("s3", method, &url, &digest, SystemTime::now());
             let mut req = ureq::http::Request::builder().method(method).uri(&url);
             for (name, value) in headers.iter().copied().chain(signed.iter().map(|(n, v)| (*n, v.as_str()))) {
@@ -117,7 +118,12 @@ impl Bucket {
                     let body = res.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())?;
                     return Ok((status, headers, body));
                 }
-                Err(e) => last = format!("{method} {url}: {e}"),
+                Err(e) => {
+                    last = format!("{method} {url}: {e}");
+                    if attempt == 0 && conditional && !unsent(&e) {
+                        break;
+                    }
+                }
             }
         }
         Err(last)
@@ -179,6 +185,21 @@ impl Bucket {
     /// Every key under `prefix`.
     pub fn keys(&self, prefix: &str) -> Result<Vec<String>, String> {
         Ok(self.list(prefix)?.objects.into_iter().map(|(k, _)| k).collect())
+    }
+}
+
+/// Whether the request failed before any of it reached the store (no
+/// address, no connection), so sending it again cannot apply it twice.
+fn unsent(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind::*;
+    use ureq::{Error, Timeout};
+    match e {
+        Error::HostNotFound | Error::ConnectionFailed => true,
+        Error::Timeout(t) => matches!(t, Timeout::Resolve | Timeout::Connect),
+        Error::Io(io) => {
+            matches!(io.kind(), ConnectionRefused | HostUnreachable | NetworkUnreachable | AddrNotAvailable)
+        }
+        _ => false,
     }
 }
 
@@ -376,5 +397,29 @@ mod tests {
         let bucket = Bucket::new(&url, "bucket", keys());
         assert_eq!(bucket.put("k", b"{}", Cond::Any).unwrap().as_deref(), Some("\"v9\""));
         assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_conditional_write_that_never_reached_the_store_is_sent_again() {
+        use std::io::{Error as Io, ErrorKind};
+        use ureq::{Error, Timeout};
+        // Nothing left this machine: safe to send once more.
+        for e in [
+            Error::Io(Io::from(ErrorKind::ConnectionRefused)),
+            Error::HostNotFound,
+            Error::ConnectionFailed,
+            Error::Timeout(Timeout::Connect),
+        ] {
+            assert!(unsent(&e), "{e}");
+        }
+        // The request may have landed: sent again it would fail its condition.
+        for e in [
+            Error::Io(Io::from(ErrorKind::ConnectionReset)),
+            Error::Io(Io::from(ErrorKind::UnexpectedEof)),
+            Error::Timeout(Timeout::RecvResponse),
+            Error::Timeout(Timeout::Global),
+        ] {
+            assert!(!unsent(&e), "{e}");
+        }
     }
 }
