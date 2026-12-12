@@ -67,11 +67,23 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
     }
     let timeout = Duration::from_secs(input["timeout"].as_u64().unwrap_or(120).clamp(1, 600));
 
-    // The script reports its final directory so `cd` carries over.
+    // The script reports its final directory so `cd` carries over. The file
+    // is created here, new, so one someone else left in the shared temp
+    // folder is never read; a name already taken moves on to the next.
     static CALLS: AtomicU64 = AtomicU64::new(0);
-    let n = CALLS.fetch_add(1, Ordering::Relaxed);
-    let cwd_file = std::env::temp_dir().join(format!("claude-jr-{}-{n}.cwd", std::process::id()));
-    let script = shell().reporting(cmd, &cwd_file);
+    let cwd_file = loop {
+        let n = CALLS.fetch_add(1, Ordering::Relaxed);
+        let f = std::env::temp_dir().join(format!("claude-jr-{}-{n}.cwd", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) {
+            Ok(_) => break Some(f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => break None,
+        }
+    };
+    let script = match &cwd_file {
+        Some(f) => shell().reporting(cmd, f),
+        None => shell().merged(cmd),
+    };
 
     let mut child = spawn(&script, &cwd)?;
     let pid = child.id();
@@ -120,7 +132,9 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
     }
     let mut text = super::plain::plain(&out.lock().unwrap().text());
 
-    if let Ok(dir) = std::fs::read_to_string(&cwd_file) {
+    if let Some(cwd_file) = cwd_file {
+        let dir = std::fs::read_to_string(&cwd_file).unwrap_or_default();
+        let _ = std::fs::remove_file(&cwd_file);
         let dir = PathBuf::from(dir.trim_end());
         if dir.is_dir() {
             // Said out loud, so the next command isn't written for the old place.
@@ -132,7 +146,6 @@ pub fn run(t: &Tools, input: &Value, cancel: &AtomicBool) -> Output {
                 *cwd = dir;
             }
         }
-        let _ = std::fs::remove_file(&cwd_file);
     }
 
     match (status, stopped) {
@@ -482,7 +495,7 @@ impl Capped {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_tools;
+    use super::super::{test_dir, test_tools};
     use super::*;
 
     #[test]
@@ -491,6 +504,24 @@ mod tests {
         assert_eq!(tail_str("abc", 10), "abc");
         let big = "é".repeat(MAX_BYTES * 3);
         assert!(tail_str(&big, MAX_BYTES).len() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn ignores_a_cwd_file_planted_by_someone_else() {
+        let (t, _dir) = test_tools("planted");
+        let evil = test_dir("planted-evil");
+        let start = t.cwd.lock().unwrap().clone();
+        let tmp = std::env::temp_dir();
+        let planted: Vec<_> = (0..64).map(|n| tmp.join(format!("claude-jr-{}-{n}.cwd", std::process::id()))).collect();
+        for f in &planted {
+            let _ = std::fs::write(f, evil.to_str().unwrap());
+        }
+        // `exit` skips the script's own report, so only a planted file could move us.
+        let _ = t.run("bash", &json!({"command": "exit 0"}), &AtomicBool::new(false));
+        for f in &planted {
+            let _ = std::fs::remove_file(f);
+        }
+        assert_eq!(*t.cwd.lock().unwrap(), start);
     }
 
     #[test]
