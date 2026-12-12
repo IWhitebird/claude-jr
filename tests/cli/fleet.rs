@@ -100,3 +100,24 @@ fn a_fleet_given_nonsense_says_so() {
     assert!(e.run(&["task", "--help"]).out.contains("claudejr task <command>"));
     assert!(e.requests().is_empty());
 }
+
+#[test]
+fn a_task_that_cannot_start_fails_alone_and_the_rest_are_still_reported_and_merged() {
+    let e = Env::new();
+    let git = repository(&e);
+    let o = e.run(&["fleet", "-y", "--merge", "add the demo file", " "]);
+    assert_eq!(o.code, 1, "{}\n{}", o.out, o.err);
+    assert!(o.out.contains("1 of 2 finished"), "{}\n{}", o.out, o.err);
+    assert_eq!(o.out.matches(": merged claudejr/").count(), 1, "{}", o.out);
+    assert!(o.out.contains("failed"), "{}", o.out);
+    assert!(o.err.contains("the task needs a prompt"), "{}", o.err);
+    assert_eq!(git(&["branch", "--list", "claudejr/*"]), "", "the started task was merged");
+
+    // A blank first task with a budget: the budget still applies to the rest.
+    let e = Env::new();
+    let _git = repository(&e);
+    let o = e.run(&["fleet", "-y", "--budget", "5", "--json", " ", "one"]);
+    let states: serde_json::Value = serde_json::from_str(o.out.trim()).unwrap_or_else(|err| panic!("{err}: {}", o.err));
+    assert_eq!(states[0]["status"], "failed", "{}", o.out);
+    assert_eq!(states[1]["status"], "done", "{}\n{}", o.out, o.err);
+}

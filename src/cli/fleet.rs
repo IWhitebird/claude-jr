@@ -117,7 +117,17 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
                 group: fleet.start.group.clone(),
                 budget: fleet.start.budget.take(),
             };
-            let id = task::start(&start)?;
+            // One that can't start fails alone: the others are already running.
+            let id = match task::start(&start) {
+                Ok(id) => id,
+                Err(e) => {
+                    note!("[{}/{total}] couldn't start: {e}", n + 1);
+                    // The next one sets the budget, if this one didn't get to.
+                    fleet.start.budget = fleet.start.budget.or(start.budget);
+                    done.push((n, json!({"status": "failed", "prompt": start.prompt, "result": {"error": e}})));
+                    continue;
+                }
+            };
             note!("[{}/{total}] started {id}: {}", n + 1, first_line(&start.prompt, 60));
             running.push((n, id));
         }
@@ -127,7 +137,10 @@ pub fn run(args: &[String]) -> Result<(String, bool), String> {
         std::thread::sleep(Duration::from_millis(100));
         let mut still = Vec::new();
         for (n, id) in running {
-            let state = state(&find(&id)?);
+            let state = match find(&id) {
+                Ok(dir) => state(&dir),
+                Err(e) => json!({"id": id, "status": "failed", "result": {"error": e}}),
+            };
             if state["status"] == "running" {
                 still.push((n, id));
             } else {
