@@ -32,13 +32,36 @@ pub static MEMORY: LazyLock<Box<RawValue>> = LazyLock::new(|| {
 /// This project's memory file.
 pub fn path() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let name: String = cwd.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-    crate::store::config::data_dir().join("memory").join(name).join("MEMORY.md")
+    crate::store::config::data_dir().join("memory").join(folder_name(&cwd)).join("MEMORY.md")
+}
+
+/// The memory folder's name for a project folder: readable, plus a hash of
+/// the whole path so that /a/my-app and /a/my_app get folders of their own.
+fn folder_name(cwd: &std::path::Path) -> String {
+    let hash = cwd.as_os_str().as_encoded_bytes().iter().fold(0xcbf29ce484222325u64, |h, &b| {
+        (h ^ b as u64).wrapping_mul(0x100000001b3) // FNV-1a
+    });
+    format!("{}-{hash:016x}", legacy_name(cwd))
+}
+
+/// The name folders had before the hash, which several projects could share.
+fn legacy_name(cwd: &std::path::Path) -> String {
+    cwd.to_string_lossy().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// The notes file's text; notes from before the hash are carried over until
+/// this project's own file is written.
+fn read() -> Option<String> {
+    std::fs::read_to_string(path()).ok().or_else(|| {
+        let cwd = std::env::current_dir().ok()?;
+        let old = crate::store::config::data_dir().join("memory").join(legacy_name(&cwd)).join("MEMORY.md");
+        std::fs::read_to_string(old).ok()
+    })
 }
 
 /// The notes, for the system prompt.
 pub fn load() -> Option<String> {
-    std::fs::read_to_string(path()).ok().filter(|t| !t.trim().is_empty())
+    read().filter(|t| !t.trim().is_empty())
 }
 
 pub fn update(input: &Value) -> Output {
@@ -47,7 +70,7 @@ pub fn update(input: &Value) -> Output {
         return Err("the note is empty".into());
     }
     let file = path();
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let text = read().unwrap_or_default();
     let notes: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("- ")).collect();
 
     // Change only the note's own line: anything else the user wrote stays.
@@ -122,6 +145,19 @@ mod tests {
         assert!(file.ends_with("MEMORY.md"));
         let folder = file.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         assert!(folder.chars().all(|c| c.is_alphanumeric() || c == '-'), "{folder}");
+    }
+
+    #[test]
+    fn projects_whose_paths_differ_only_in_punctuation_get_their_own_folders() {
+        let names: Vec<String> = ["/home/u/my-app", "/home/u/my_app", "/home/u/my/app", "/home/u/my app"]
+            .iter()
+            .map(|p| folder_name(std::path::Path::new(p)))
+            .collect();
+        for (i, a) in names.iter().enumerate() {
+            assert!(a.chars().all(|c| c.is_alphanumeric() || c == '-'), "{a}");
+            assert!(names[i + 1..].iter().all(|b| b != a), "{names:?}");
+        }
+        assert_eq!(folder_name(std::path::Path::new("/a/b")), folder_name(std::path::Path::new("/a/b")));
     }
 
     #[test]
