@@ -127,6 +127,9 @@ fn origin(dir: &Path) -> PathBuf {
 
 fn is_trusted_dir(dir: &Path) -> bool {
     let Ok(dir) = dir.canonicalize() else { return false };
+    if one_line(&dir).is_none() {
+        return false;
+    }
     let Ok(text) = std::fs::read_to_string(trusted_file()) else { return false };
     text.lines().any(|l| Path::new(l) == dir)
 }
@@ -139,12 +142,19 @@ pub fn trust() -> Result<(), String> {
 fn trust_dir(dir: &Path) -> Result<(), String> {
     use std::io::Write;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let line = one_line(&dir).ok_or_else(|| format!("{}: can't be trusted: not one line of text", dir.display()))?;
     std::fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
     let path = trusted_file();
     let mut f = os::owner_only(std::fs::OpenOptions::new().create(true).append(true), 0o600)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(f, "{}", dir.display()).map_err(|e| e.to_string())
+    writeln!(f, "{line}").map_err(|e| e.to_string())
+}
+
+/// The path as it is stored in the trusted list, one per line: None when it
+/// isn't text or holds a line break, so it can't be stored or matched exactly.
+fn one_line(dir: &Path) -> Option<&str> {
+    dir.to_str().filter(|s| !s.contains(['\n', '\r']))
 }
 
 /// A folder named by an environment variable, if it is set to something.
@@ -391,6 +401,20 @@ mod tests {
         for f in project_files() {
             assert!(Path::new(f).exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_name_with_a_newline_trusts_nothing_else() {
+        let _g = files();
+        let base = crate::tools::test_dir("trust-newline");
+        let sibling = base.join("proj");
+        let odd = base.join("proj\nx");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(&odd).unwrap();
+        assert!(trust_dir(&odd).is_err());
+        assert!(!is_trusted_dir(&sibling));
+        assert!(!is_trusted_dir(&odd));
     }
 
     #[test]
