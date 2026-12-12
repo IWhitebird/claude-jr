@@ -110,6 +110,28 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
+/// Writes a temp file beside `path` and renames it over, so a write that
+/// fails (a full disk) leaves the original whole. Keeps symlinks and permissions.
+fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.claude-jr-tmp"));
+    let done = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        if let Ok(m) = fs::metadata(&path) {
+            f.set_permissions(m.permissions())?;
+        }
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &path)
+    })();
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
 fn remember(t: &Tools, path: &Path) {
     t.seen.lock().unwrap().insert(path.to_path_buf(), mtime(path));
 }
@@ -224,7 +246,7 @@ pub fn write(t: &Tools, input: &Value) -> Output {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     t.checkpoints.before_change(&path);
-    fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_replace(&path, content.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     remember(t, &path);
     Ok(format!("Wrote {} lines to {}", content.lines().count(), path.display()))
 }
@@ -277,7 +299,7 @@ pub fn edit(t: &Tools, input: &Value) -> Output {
     }
     let text = if all { text.replace(old, new) } else { text.replacen(old, new, 1) };
     t.checkpoints.before_change(&path);
-    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_replace(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     remember(t, &path);
     let s = if count == 1 { "" } else { "s" };
     Ok(format!("Edited {} ({count} replacement{s})", path.display()))
@@ -524,5 +546,27 @@ mod tests {
         assert_eq!(t.checkpoints.restore_from(0), Ok(2));
         assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "before");
         assert!(!dir.join("new.txt").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn writes_replace_the_file_instead_of_truncating_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, dir) = test_tools("fs-replace");
+        fs::write(dir.join("real.sh"), "old").unwrap();
+        fs::set_permissions(dir.join("real.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+        std::os::unix::fs::symlink("real.sh", dir.join("a.sh")).unwrap();
+        // The original is never opened for writing, so a write that fails
+        // partway (a full disk) can't leave it empty.
+        let before = fs::File::open(dir.join("real.sh")).unwrap();
+        run(&t, "edit", json!({"path": "a.sh", "old_string": "old", "new_string": "new"})).unwrap();
+        assert_eq!(std::io::read_to_string(before).unwrap(), "old");
+        let before = fs::File::open(dir.join("real.sh")).unwrap();
+        run(&t, "write", json!({"path": "a.sh", "content": "newer"})).unwrap();
+        assert_eq!(std::io::read_to_string(before).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dir.join("a.sh")).unwrap(), "newer");
+        assert!(fs::symlink_metadata(dir.join("a.sh")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::metadata(dir.join("real.sh")).unwrap().permissions().mode() & 0o777, 0o750);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "no temp file left behind");
     }
 }
