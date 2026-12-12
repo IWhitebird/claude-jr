@@ -149,6 +149,9 @@ pub struct Session {
     pub name: Option<String>,
     /// Saving failed last time (a full disk, say); it is tried again with each save.
     failing: bool,
+    /// A cut (/rewind, /compact) that couldn't be written yet: it goes in
+    /// before any message does.
+    cut: Option<usize>,
 }
 
 /// Lines starting with this hold session metadata, not messages.
@@ -184,7 +187,7 @@ impl Session {
             *last
         };
         let path = dir().join(format!("{ms}-{}.jsonl", std::process::id()));
-        Session { path, file: None, saved: 0, name: None, failing: false }
+        Session { path, file: None, saved: 0, name: None, failing: false, cut: None }
     }
 
     pub fn load(pick: &Pick) -> Option<Loaded> {
@@ -203,7 +206,7 @@ impl Session {
                 (path, read)
             }
         };
-        let mut session = Session { path, file: None, saved: messages.len(), name, failing: false };
+        let mut session = Session { path, file: None, saved: messages.len(), name, failing: false, cut: None };
         // Two windows writing one conversation would leave a file that is
         // neither's. Whoever has it open keeps it; a latecomer gets a new
         // file, which the first save fills with everything so far.
@@ -247,6 +250,16 @@ impl Session {
         if end <= self.saved {
             return None;
         }
+        // Messages after a cut the file doesn't know of would be read as
+        // following the ones it cut.
+        if let Some(len) = self.cut {
+            let meta = Meta { meta: MetaFields { truncate: Some(len), ..Default::default() } };
+            match serde_json::to_vec(&meta).map_err(std::io::Error::from).and_then(|j| self.line(system, &j)) {
+                Ok(_) => self.cut = None,
+                Err(e) if !std::mem::replace(&mut self.failing, true) => return Some(self.unsaved(&e)),
+                Err(_) => return None,
+            }
+        }
         // Written one message at a time: a copy of everything unsaved would
         // double the memory a long turn needs.
         for m in &mut messages[self.saved..end] {
@@ -255,12 +268,7 @@ impl Session {
             let json = m.json();
             let end = match self.line(system, json.as_bytes()) {
                 Ok(end) => end,
-                Err(e) if !std::mem::replace(&mut self.failing, true) => {
-                    return Some(format!(
-                        "Couldn't save the conversation to {} ({e}). It is kept in memory, and saved once that works again.",
-                        self.path.display()
-                    ));
-                }
+                Err(e) if !std::mem::replace(&mut self.failing, true) => return Some(self.unsaved(&e)),
                 Err(_) => return None,
             };
             self.failing = false;
@@ -273,6 +281,13 @@ impl Session {
             }
         }
         None
+    }
+
+    fn unsaved(&self, e: &std::io::Error) -> String {
+        format!(
+            "Couldn't save the conversation to {} ({e}). It is kept in memory, and saved once that works again.",
+            self.path.display()
+        )
     }
 
     /// Names the session; the newest name wins when it's loaded again.
@@ -288,8 +303,11 @@ impl Session {
     }
 
     /// Records that the conversation was cut back to its first `len` messages.
+    /// If that can't be written now, it is written by the next save.
     pub fn truncate(&mut self, system: &str, len: usize) {
-        if len < self.saved && self.meta(system, MetaFields { truncate: Some(len), ..Default::default() }) {
+        if len < self.saved {
+            let wrote = self.meta(system, MetaFields { truncate: Some(len), ..Default::default() });
+            self.cut = if wrote { None } else { Some(self.cut.map_or(len, |c| c.min(len))) };
             self.saved = len;
         }
     }
@@ -679,7 +697,7 @@ mod tests {
             .map(|w| {
                 let path = path.clone();
                 std::thread::spawn(move || {
-                    let mut session = Session { path, file: None, saved: 0, name: None, failing: false };
+                    let mut session = Session { path, file: None, saved: 0, name: None, failing: false, cut: None };
                     let mut messages = Vec::new();
                     for i in 0..150 {
                         let text = format!("writer {w} message {i} {}", "x".repeat(1 + (i * 37) % 9000));
@@ -713,7 +731,7 @@ mod tests {
         let dir = crate::tools::test_dir("session-full");
         let path = dir.join("full.jsonl");
         std::os::unix::fs::symlink("/dev/full", &path).unwrap();
-        let mut s = Session { path: path.clone(), file: None, saved: 0, name: None, failing: false };
+        let mut s = Session { path: path.clone(), file: None, saved: 0, name: None, failing: false, cut: None };
         let mut messages = vec![
             Msg::new("user", json!([{ "type": "text", "text": "hello" }])),
             Msg::new("assistant", json!([{ "type": "text", "text": "hi" }])),
@@ -736,6 +754,35 @@ mod tests {
         s.file = Some(Arc::new(OpenOptions::new().append(true).open("/dev/full").unwrap()));
         messages.push(Msg::new("user", json!([{ "type": "tool_result", "tool_use_id": "t", "content": "x" }])));
         assert!(s.save("SYSTEM", &mut messages).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A /rewind whose cut can't be written (a full disk): the cut is written
+    /// before anything else once writing works, so the new turns are all
+    /// saved and the old ones are not brought back.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cut_that_could_not_be_written_is_written_before_the_next_messages() {
+        let dir = crate::tools::test_dir("session-cut");
+        let path = dir.join("cut.jsonl");
+        let msg = |role: &str, text: &str| Msg::new(role, json!([{ "type": "text", "text": text }]));
+        let mut s = Session { path: path.clone(), file: None, saved: 0, name: None, failing: false, cut: None };
+        let mut messages = vec![msg("user", "a"), msg("assistant", "1"), msg("user", "old"), msg("assistant", "2")];
+        assert_eq!(s.save("SYSTEM", &mut messages), None);
+
+        s.file = Some(Arc::new(OpenOptions::new().append(true).open("/dev/full").unwrap()));
+        messages.truncate(2);
+        s.truncate("SYSTEM", 2);
+        messages.extend([msg("user", "new"), msg("assistant", "3")]);
+        assert!(s.save("SYSTEM", &mut messages).is_some(), "the failure is reported");
+
+        // Room again.
+        s.file = None;
+        assert_eq!(s.save("SYSTEM", &mut messages), None);
+        let back = read(&path).unwrap();
+        let prompts: Vec<String> = back.messages.iter().filter_map(Msg::prompt).collect();
+        assert_eq!(prompts, ["a", "new"]);
+        assert_eq!(back.messages.len(), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 
