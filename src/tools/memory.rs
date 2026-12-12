@@ -41,7 +41,14 @@ fn folder_name(cwd: &std::path::Path) -> String {
     let hash = cwd.as_os_str().as_encoded_bytes().iter().fold(0xcbf29ce484222325u64, |h, &b| {
         (h ^ b as u64).wrapping_mul(0x100000001b3) // FNV-1a
     });
-    format!("{}-{hash:016x}", legacy_name(cwd))
+    // Cut, so a deep path stays under the 255-byte limit on a file name.
+    let mut name = legacy_name(cwd);
+    let mut cut = name.len().min(200);
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    name.truncate(cut);
+    format!("{name}-{hash:016x}")
 }
 
 /// The name folders had before the hash, which several projects could share.
@@ -146,6 +153,15 @@ mod tests {
         assert!(file.ends_with("MEMORY.md"));
         let folder = file.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         assert!(folder.chars().all(|c| c.is_alphanumeric() || c == '-'), "{folder}");
+    }
+
+    #[test]
+    fn a_long_project_path_still_gives_a_valid_folder_name() {
+        for long in ["/a".repeat(300), format!("/{}", "项目".repeat(100)), format!("/x/{}", "é".repeat(200))] {
+            let name = folder_name(std::path::Path::new(&long));
+            assert!(name.len() <= 255, "{} bytes", name.len());
+            assert_ne!(name, folder_name(std::path::Path::new(&format!("{long}2"))));
+        }
     }
 
     #[test]
