@@ -202,6 +202,23 @@ fn quitting_waits_for_the_update() {
     app.exited(0);
 }
 
+/// While it waits for the update, Ctrl+C still quits at once: a slow
+/// download must not hold the terminal hostage.
+#[test]
+fn ctrl_c_quits_while_waiting_for_the_update() {
+    let mut world = World::new("update-quit-now", &[("MOCK_ROUNDS", "0")]);
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    world.env = vec![("CLAUDE_JR_RELEASES".into(), format!("http://{}", server.local_addr().unwrap()))];
+    let mut app = world.start(&["-y"]);
+    app.send("/update\r");
+    // The request arrives and is never answered.
+    let (_stream, _) = server.accept().unwrap();
+    app.send(CTRL_D);
+    app.expect("Waiting for the update to finish");
+    app.send(CTRL_C);
+    app.exited(0);
+}
+
 #[test]
 fn logout_says_so_when_the_saved_key_cannot_be_removed() {
     let world = World::new("logout-fails", &[("MOCK_ROUNDS", "0")]);

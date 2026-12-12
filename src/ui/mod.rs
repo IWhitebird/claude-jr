@@ -162,14 +162,22 @@ pub fn run(cfg: agent::Config, bottom: bool) -> io::Result<()> {
         pending = false;
     }
     // Exiting would kill /update's thread, maybe between moving the old
-    // binary aside and putting the new one in its place.
+    // binary aside and putting the new one in its place. Ctrl+C or Ctrl+D
+    // still quits at once: a slow download mustn't hold the terminal.
     if app.updating {
-        app.note("Waiting for the update to finish…", text::DIM);
+        app.note("Waiting for the update to finish… (ctrl+c to quit now)", text::DIM);
         let (live, cursor) = app.live();
         term.draw(&mut app.commits, live, cursor)?;
         while app.updating {
             match rx.recv() {
                 Ok(m @ Msg::Updated(_)) => app.handle(m),
+                Ok(Msg::Term(TermEvent::Key(k)))
+                    if k.kind != ct::KeyEventKind::Release
+                        && k.modifiers.contains(ct::KeyModifiers::CONTROL)
+                        && matches!(k.code, ct::KeyCode::Char('c' | 'd')) =>
+                {
+                    break;
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }
