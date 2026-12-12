@@ -230,15 +230,18 @@ fn set_json_server(path: &Path, server: Option<Value>) -> Result<bool, String> {
 fn set_toml_server(text: &str, table: Option<&str>) -> String {
     let header = format!("[mcp_servers.{NAME}]");
     let mut out: Vec<&str> = Vec::new();
+    let sub = format!("mcp_servers.{NAME}.");
     let mut skipping = false;
     for line in text.lines() {
         if line.trim() == header {
             skipping = true;
             continue;
         }
-        // Our table ends where the next one begins.
-        if skipping && line.trim_start().starts_with('[') {
-            skipping = false;
+        // Our table ends where the next one begins. Its subtables (such as
+        // `[mcp_servers.claude-jr.env]`) go with it on removal, or the server
+        // would be left without a command; a reinstall keeps them.
+        if line.trim_start().starts_with('[') {
+            skipping = table.is_none() && line.trim_start().trim_start_matches('[').trim_start().starts_with(&sub);
         }
         if !skipping {
             out.push(line);
@@ -405,6 +408,21 @@ mod tests {
         assert_eq!(set_json_server(&other, None), Ok(false));
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "{\"other\":1}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn removing_the_toml_table_takes_its_subtables_too() {
+        let table = "[mcp_servers.claude-jr]\ncommand = \"claudejr\"";
+        let with_env = format!(
+            "a = 1\n\n{table}\n\n[mcp_servers.claude-jr.env]\nKEY = \"v\"\n\n[[mcp_servers.claude-jr.x]]\ny = 1\n\n[later]\nb = 2\n"
+        );
+        assert_eq!(set_toml_server(&with_env, None), "a = 1\n\n[later]\nb = 2\n");
+        // A reinstall keeps what the user added under our table, and the table itself.
+        let replaced = set_toml_server(&with_env, Some(table));
+        assert!(
+            replaced.contains("[mcp_servers.claude-jr.env]\nKEY = \"v\"") && replaced.ends_with(&format!("{table}\n"))
+        );
+        assert!(!set_toml_server(&replaced, None).contains("claude-jr"));
     }
 
     #[test]
