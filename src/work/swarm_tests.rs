@@ -515,6 +515,20 @@ fn a_task_whose_files_cant_be_written_gets_that_as_its_result() {
     assert!(result["error"].as_str().unwrap().contains("a/b"), "{result}");
 }
 
+#[test]
+fn a_file_at_a_folder_is_the_tasks_fault_whatever_error_the_os_gives() {
+    // Windows refuses to open a folder for writing with "access denied"
+    // ({"A/b", "a"} on a case-insensitive disk); that is still the task's.
+    let dir = std::env::temp_dir().join(format!("claudejr-swarm-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let at_folder = crate::work::swarm_run::unwritable(&denied, &dir);
+    let at_file = crate::work::swarm_run::unwritable(&denied, &dir.join("f"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(at_folder);
+    assert!(!at_file, "no permission here is this machine's");
+}
+
 #[cfg(unix)] // /dev/full: a disk that is always full
 #[test]
 fn a_task_whose_files_this_machine_cant_write_is_left_for_another_worker() {

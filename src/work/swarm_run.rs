@@ -101,8 +101,7 @@ pub(super) fn run_in(
         // else (a full disk, no permission) is this machine's: leave it to another.
         let written = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| fs::write(&path, text));
         if let Err(e) = written {
-            use std::io::ErrorKind::*;
-            if !matches!(e.kind(), NotADirectory | IsADirectory | AlreadyExists | InvalidFilename | InvalidInput) {
+            if !unwritable(&e, &path) {
                 return Err(format!("can't write {}: {e}", path.display()));
             }
             bad.push(format!("{name} ({e})"));
@@ -215,6 +214,14 @@ pub(super) fn run_in(
         result["error"] = json!(format!("stopped after {} s", limit.as_secs()));
     }
     finish(swarm, hold, id, result, cost)
+}
+
+/// Whether writing the task's file at path failed in a way every worker would
+/// see (the path itself can't be written), not because of this machine.
+pub(super) fn unwritable(e: &std::io::Error, path: &Path) -> bool {
+    use std::io::ErrorKind::*;
+    // A folder already there (Windows says "access denied" for that).
+    matches!(e.kind(), NotADirectory | IsADirectory | AlreadyExists | InvalidFilename | InvalidInput) || path.is_dir()
 }
 
 /// The files uploaded, and those the bucket refused.
