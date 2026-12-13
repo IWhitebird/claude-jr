@@ -180,9 +180,16 @@ impl Checkpoints {
                 errors.push(msg);
                 continue;
             }
+            // A change that never happened (the edit was refused) needs no undoing.
+            if let Some(copy) = &e.saved
+                && std::fs::read(copy).is_ok_and(|was| std::fs::read(&e.path).is_ok_and(|is| is == was))
+            {
+                failed.retain(|(f, _)| f.path != e.path);
+                continue;
+            }
             let done = match &e.saved {
                 Some(copy) => std::fs::copy(copy, &e.path).map(|_| ()),
-                None => std::fs::remove_file(&e.path).or_else(|err| match err.kind() {
+                None => std::fs::remove_file(made(&e.path)).or_else(|err| match err.kind() {
                     std::io::ErrorKind::NotFound => Ok(()),
                     _ => Err(err),
                 }),
@@ -215,9 +222,41 @@ impl Checkpoints {
     }
 }
 
+/// The file that writing to `path` made when nothing was there. A link that
+/// led nowhere was there all along: what was made is its target.
+fn made(path: &Path) -> PathBuf {
+    let mut target = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(next) = std::fs::read_link(&target) else { break };
+        target = target.parent().map_or(next.clone(), |d| d.join(&next));
+    }
+    target
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_written_through_stays_and_an_unchanged_file_is_no_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = super::super::test_dir("checkpoint-link");
+        let cp = Checkpoints::default();
+        cp.open(dir.join("cp"));
+        let (link, locked) = (dir.join(".env"), dir.join("gen.rs"));
+        std::os::unix::fs::symlink("conf.local", &link).unwrap();
+        std::fs::write(&locked, "locked").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+        cp.begin_turn(0);
+        cp.before_change(&link);
+        std::fs::write(&link, "X=1").unwrap(); // makes conf.local
+        cp.before_change(&locked); // and the edit of gen.rs is then refused
+        assert_eq!(cp.restore_from(0), Ok(1));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link is still there");
+        assert!(!dir.join("conf.local").exists(), "what the write made is gone");
+        assert_eq!(std::fs::read_to_string(&locked).unwrap(), "locked");
+    }
 
     #[test]
     fn restores_newest_first() {
